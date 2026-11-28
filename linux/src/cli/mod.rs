@@ -117,6 +117,8 @@ fn run_connect(config_path: Option<PathBuf>) -> Result<()> {
         let last_error = Arc::new(StdMutex::new(None));
         let assigned_ip = Arc::new(StdMutex::new(None));
         let running_signal = running.clone();
+        let user_stopped = Arc::new(AtomicBool::new(false));
+        let user_stopped_signal = user_stopped.clone();
 
         tokio::spawn(async move {
             let mut sigint =
@@ -132,6 +134,7 @@ fn run_connect(config_path: Option<PathBuf>) -> Result<()> {
             }
 
             println!("\n\x1b[33mShutting down VPN...\x1b[0m");
+            user_stopped_signal.store(true, Ordering::SeqCst);
             running_signal.store(false, Ordering::SeqCst);
         });
 
@@ -146,7 +149,7 @@ fn run_connect(config_path: Option<PathBuf>) -> Result<()> {
             config,
             running,
             connected,
-            last_error,
+            last_error.clone(),
             assigned_ip,
             current_token,
             refresh_token,
@@ -157,9 +160,25 @@ fn run_connect(config_path: Option<PathBuf>) -> Result<()> {
         )
         .await?;
 
+        let last_error = last_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        connect_outcome(user_stopped.load(Ordering::SeqCst), last_error)?;
         println!("\x1b[1;32mDisconnected. Goodbye!\x1b[0m");
         Ok(())
     })
+}
+
+/// `run_vpn` returns `Ok` both after Ctrl+C/SIGTERM and after giving up on a
+/// permanent failure (rejected auth, MTU mismatch, Keycloak login required).
+/// Only a stop the user did not request fails the command with its reason; a
+/// retried error left over when the user stops is not a failure.
+fn connect_outcome(user_stopped: bool, last_error: Option<String>) -> Result<()> {
+    match last_error {
+        Some(error) if !user_stopped => Err(anyhow::anyhow!("VPN stopped: {error}")),
+        _ => Ok(()),
+    }
 }
 
 // =============================================================================

@@ -2,6 +2,21 @@ use super::handle_action_response;
 use shared::ipc::{IpcResponse, VpnState};
 
 #[test]
+fn direct_connect_fails_when_the_vpn_gives_up_but_not_when_the_user_stops() {
+    for reason in [
+        "AUTH_FAILED: Server returned HTTP 401",
+        "KEYCLOAK_LOGIN_REQUIRED: No refresh token available",
+        "ip failed: RTNETLINK answers: Operation not permitted",
+    ] {
+        let error = super::connect_outcome(false, Some(reason.into())).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    // Ctrl+C after a connected session, or while a transient error is retried.
+    super::connect_outcome(true, None).unwrap();
+    super::connect_outcome(true, Some("Connection attempt timed out after 15s.".into())).unwrap();
+}
+
+#[test]
 fn advertised_config_options_dispatch_direct_connections_with_the_selected_file() {
     for command in [None, Some("connect"), Some("up")] {
         for option in ["-c", "--config"] {
