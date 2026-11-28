@@ -60,6 +60,12 @@ describe('friendlyError', () => {
     );
   });
 
+  it('maps Keycloak login-required errors to the session-expired message', () => {
+    expect(friendlyError('KEYCLOAK_LOGIN_REQUIRED: certificate timed out')).toBe(
+      'Your session expired — click Connect to log in again.'
+    );
+  });
+
   it('returns raw message for unknown errors', () => {
     expect(friendlyError('something else')).toBe('something else');
   });

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { applyStatus, setHero } from '../vpn.js';
 import { state } from '../state.js';
+import { SESSION_EXPIRED_MESSAGE } from '../utils.js';
 
 // Mocking the $ function from state.js is tricky because it's exported.
 // But vpn.js imports it.
@@ -13,6 +14,8 @@ describe('applyStatus', () => {
     state.running = false;
     state.hero = 'off';
     state.disconnecting = false;
+    state.vpnState = 'Stopped';
+    state.failureToastError = null;
     state.prefs.active_id = 'test-id';
     state.prefs.connections = [{ id: 'test-id', label: 'Test Node', endpoint: 'test:443' }];
 
@@ -130,6 +133,53 @@ describe('applyStatus', () => {
     expect(state.hero).toBe('off');
     expect(state.sessionStart).toBeNull();
     expect(document.getElementById('toast').textContent).toBe('Auth failed');
+  });
+
+  it('shows the failure toast once while the service stays Failed', () => {
+    const toast = document.getElementById('toast');
+    const failed = { service_available: true, state: 'Failed', last_error: 'Auth failed' };
+    applyStatus(failed);
+    expect(toast.textContent).toBe('Auth failed');
+
+    toast.textContent = '';
+    applyStatus(failed);
+    applyStatus(failed);
+    expect(toast.textContent).toBe('');
+  });
+
+  it('shows a new failure toast when the error text changes', () => {
+    const toast = document.getElementById('toast');
+    applyStatus({ service_available: true, state: 'Failed', last_error: 'Auth failed' });
+    toast.textContent = '';
+
+    applyStatus({ service_available: true, state: 'Failed', last_error: 'Server unreachable' });
+    expect(toast.textContent).toBe('Server unreachable');
+  });
+
+  it('shows the failure toast again after leaving and re-entering Failed', () => {
+    const toast = document.getElementById('toast');
+    const failed = { service_available: true, state: 'Failed', last_error: 'Auth failed' };
+    applyStatus(failed);
+    applyStatus({ service_available: true, running: false, state: 'Starting' });
+    toast.textContent = '';
+
+    applyStatus(failed);
+    expect(toast.textContent).toBe('Auth failed');
+  });
+
+  it('keeps the friendly session-expired toast when the service reports login required', () => {
+    const toast = document.getElementById('toast');
+    const failed = {
+      service_available: true,
+      state: 'Failed',
+      last_error: 'KEYCLOAK_LOGIN_REQUIRED: refresh token expired',
+    };
+    applyStatus(failed);
+    expect(toast.textContent).toBe(SESSION_EXPIRED_MESSAGE);
+
+    applyStatus(failed);
+    expect(toast.textContent).toBe(SESSION_EXPIRED_MESSAGE);
+    expect(toast.textContent).not.toContain('KEYCLOAK_LOGIN_REQUIRED');
   });
 
   it('treats Reconnecting as connecting with a calm hint, not a hard failure', () => {
