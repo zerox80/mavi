@@ -3,6 +3,7 @@ package com.mavi.vpn.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.mavi.vpn.EnrollmentProfile
+import com.mavi.vpn.portOrDefault
 
 private const val DEFAULT_VPN_MTU = 0
 private const val MIN_VPN_MTU = 1280
@@ -25,8 +26,10 @@ class PrefsManager internal constructor(
         get() = prefs.getString("saved_ip", "") ?: ""
         set(value) = prefs.edit().putString("saved_ip", value).apply()
 
+    // A saved blank port (cleared field) reads as the default, so a system
+    // restart does not reconnect to an unresolvable "host:" endpoint.
     var savedPort: String
-        get() = prefs.getString("saved_port", "10443") ?: "10443"
+        get() = portOrDefault(prefs.getString("saved_port", null))
         set(value) = prefs.edit().putString("saved_port", value).apply()
 
     // Read-only legacy values, used only for preshared-key migration.
