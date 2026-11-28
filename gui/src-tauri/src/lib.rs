@@ -70,8 +70,8 @@ pub fn run() {
                     tracing::warn!("Could not register enrollment links: {error}");
                 }
             }
-            setup_tray(app)?;
-            start_status_poller(app.handle().clone());
+            let tray = setup_tray(app)?;
+            start_status_poller(app.handle().clone(), tray);
             #[cfg(target_os = "windows")]
             commands::start_service_refresh_token_sync(app.handle());
             Ok(())

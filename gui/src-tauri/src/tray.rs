@@ -1,22 +1,58 @@
 use crate::commands::VpnStatus;
 use crate::ipc::send_ipc_request;
-use shared::ipc::{IpcRequest, IpcResponse, KEYCLOAK_LOGIN_REQUIRED_PREFIX};
+use shared::ipc::{IpcRequest, IpcResponse, VpnState, KEYCLOAK_LOGIN_REQUIRED_PREFIX};
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager,
+    tray::{TrayIcon, TrayIconBuilder},
+    AppHandle, Emitter, Manager, Wry,
 };
 use tracing::{info, warn};
 
-pub(crate) fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// Toggle label and tooltip shown in the tray.
+type TrayPresentation = (&'static str, &'static str);
+
+/// Map a polled status to the tray toggle label and tooltip. The label names
+/// what the frontend's `toggleConnection` does when the item emits `tray-toggle`.
+fn tray_presentation(service_available: bool, state: &VpnState) -> TrayPresentation {
+    if !service_available {
+        return ("Connect", "Mavi VPN - Service unavailable");
+    }
+    match state {
+        VpnState::Connected => ("Disconnect", "Mavi VPN - Connected"),
+        VpnState::Starting => ("Cancel Connection", "Mavi VPN - Connecting"),
+        VpnState::Reconnecting => ("Disconnect", "Mavi VPN - Reconnecting"),
+        VpnState::Stopping => ("Disconnecting…", "Mavi VPN - Disconnecting"),
+        VpnState::Stopped | VpnState::Failed => ("Connect", "Mavi VPN - Disconnected"),
+    }
+}
+
+/// Tray handles the status poller updates whenever the VPN state changes.
+pub(crate) struct TrayStatus {
+    icon: TrayIcon<Wry>,
+    toggle: MenuItem<Wry>,
+}
+
+impl TrayStatus {
+    fn show(&self, (label, tooltip): TrayPresentation) {
+        if let Err(error) = self.toggle.set_text(label) {
+            warn!(error = %error, "Could not update tray menu label");
+        }
+        if let Err(error) = self.icon.set_tooltip(Some(tooltip)) {
+            warn!(error = %error, "Could not update tray tooltip");
+        }
+    }
+}
+
+pub(crate) fn setup_tray(app: &tauri::App) -> Result<TrayStatus, Box<dyn std::error::Error>> {
+    let (label, tooltip) = tray_presentation(true, &VpnState::Stopped);
     let show = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Connect", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
 
-    TrayIconBuilder::new()
+    let icon = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Mavi VPN - Disconnected")
+        .tooltip(tooltip)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
@@ -33,13 +69,14 @@ pub(crate) fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
             _ => {}
         })
         .build(app)?;
-    Ok(())
+    Ok(TrayStatus { icon, toggle })
 }
 
-pub(crate) fn start_status_poller(app: AppHandle) {
+pub(crate) fn start_status_poller(app: AppHandle, tray: TrayStatus) {
     tauri::async_runtime::spawn(async move {
         let mut last_kc_login_error: Option<String> = None;
         let mut last_status_signature: Option<String> = None;
+        let mut last_tray = tray_presentation(true, &VpnState::Stopped);
 
         loop {
             let status = match send_ipc_request(&IpcRequest::Status).await {
@@ -94,6 +131,12 @@ pub(crate) fn start_status_poller(app: AppHandle) {
                 last_status_signature = Some(status_signature);
             }
 
+            let presentation = tray_presentation(status.service_available, &status.state);
+            if presentation != last_tray {
+                tray.show(presentation);
+                last_tray = presentation;
+            }
+
             let kc_login_error = status
                 .last_error
                 .as_deref()
@@ -113,4 +156,54 @@ pub(crate) fn start_status_poller(app: AppHandle) {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tray_presentation;
+    use shared::ipc::VpnState;
+
+    #[test]
+    fn connected_tray_offers_disconnect() {
+        assert_eq!(
+            tray_presentation(true, &VpnState::Connected),
+            ("Disconnect", "Mavi VPN - Connected")
+        );
+    }
+
+    #[test]
+    fn stopped_or_failed_tray_offers_connect() {
+        for state in [VpnState::Stopped, VpnState::Failed] {
+            assert_eq!(
+                tray_presentation(true, &state),
+                ("Connect", "Mavi VPN - Disconnected")
+            );
+        }
+    }
+
+    #[test]
+    fn transitional_states_match_the_toggle_action() {
+        assert_eq!(
+            tray_presentation(true, &VpnState::Starting),
+            ("Cancel Connection", "Mavi VPN - Connecting")
+        );
+        assert_eq!(
+            tray_presentation(true, &VpnState::Reconnecting),
+            ("Disconnect", "Mavi VPN - Reconnecting")
+        );
+        assert_eq!(
+            tray_presentation(true, &VpnState::Stopping),
+            ("Disconnecting…", "Mavi VPN - Disconnecting")
+        );
+    }
+
+    #[test]
+    fn unavailable_service_is_not_reported_as_connected() {
+        for state in [VpnState::Connected, VpnState::Stopped] {
+            assert_eq!(
+                tray_presentation(false, &state),
+                ("Connect", "Mavi VPN - Service unavailable")
+            );
+        }
+    }
 }
