@@ -75,7 +75,7 @@ pub(super) async fn connect_and_handshake(
         .map_err(|e| anyhow::anyhow!("H3 recv_response failed: {e}"))?;
 
     if resp.status() != http::StatusCode::OK {
-        anyhow::bail!("AUTH_FAILED: Server returned HTTP {}", resp.status());
+        return Err(super::rejected_http_status(resp.status()));
     }
     if resp
         .headers()
@@ -145,7 +145,7 @@ pub(super) async fn connect_and_handshake(
     let config = config.expect("loop invariant: broken out only when config set");
 
     if let ControlMessage::Error { message } = &config {
-        return Err(anyhow::anyhow!("Server Error: {message}"));
+        return Err(super::rejected_control_message(message));
     }
 
     Ok((

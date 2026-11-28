@@ -18,7 +18,14 @@ fn classify_cert_pin_mismatch() {
 #[test]
 fn classify_auth_errors() {
     assert_eq!(
-        classify_init_error("server error: Unauthorized"),
+        classify_init_error(
+            "AUTH_FAILED: Server returned HTML (camouflage response). \
+             Check token validity or Keycloak configuration."
+        ),
+        INIT_FATAL_AUTH
+    );
+    assert_eq!(
+        classify_init_error("AUTH_FAILED: Server returned camouflage HTML instead of MAVI_CONFIG"),
         INIT_FATAL_AUTH
     );
     assert_eq!(classify_init_error("Access Denied"), INIT_FATAL_AUTH);
@@ -27,6 +34,27 @@ fn classify_auth_errors() {
         INIT_FATAL_AUTH
     );
     assert_eq!(classify_init_error("Invalid Token"), INIT_FATAL_AUTH);
+}
+
+#[test]
+fn classify_generic_server_rejection_as_retryable() {
+    // The server answers bad credentials and temporary capacity problems
+    // (per-principal session limit, IP pool exhausted, JWKS errors, rate
+    // limits) identically, so none of these may stop the VPN permanently.
+    for message in [
+        "Server rejected connection: Unauthorized",
+        "Server rejected connection: HTTP 401 Unauthorized",
+        "Server rejected connection: HTTP 403 Forbidden",
+        "Server rejected connection: HTTP 503 Service Unavailable",
+        // Former raw-QUIC wording, which used to be mapped to INIT_FATAL_AUTH.
+        "Server Error: Unauthorized",
+    ] {
+        assert_eq!(
+            classify_init_error(message),
+            INIT_RETRYABLE_FAILURE,
+            "{message}"
+        );
+    }
 }
 
 #[test]

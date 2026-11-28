@@ -165,6 +165,18 @@ internal class VpnSessionWorker(
                             break
                         }
 
+                        if (isGenericServerRejection(initError)) {
+                            val retryToken =
+                                refreshAfterServerRejection(
+                                    forcedRefreshCount = forcedRefreshCount,
+                                    onRefreshSucceeded = { forcedRefreshCount++ },
+                                )
+                            if (retryToken != null) {
+                                currentToken = retryToken
+                                continue
+                            }
+                        }
+
                         Log.e(
                             "MaviVPN",
                             "Handshake failed. ${if (initError.isNotBlank()) initError else "Retrying in 2 seconds..."}",
@@ -260,6 +272,42 @@ internal class VpnSessionWorker(
                 currentToken
             }
             is TokenAcquireResult.NeedsLogin -> {
+                Log.e("MaviVPN", "Forced Keycloak refresh failed: ${tokenResult.message}")
+                null
+            }
+        }
+    }
+
+    /**
+     * A generic server rejection can hide an expired or revoked token as well
+     * as temporary capacity exhaustion; the server does not say which. For
+     * Keycloak sessions one forced refresh per established connection is
+     * worth a try, but the caller keeps retrying with backoff in every case,
+     * so the rejection by itself never stops the VPN. Returns the refreshed
+     * token, or null to retry after the normal backoff.
+     */
+    private fun refreshAfterServerRejection(
+        forcedRefreshCount: Int,
+        onRefreshSucceeded: () -> Unit,
+    ): String? {
+        val tokens = prefs.keycloak.snapshot().tokens
+        if (!prefs.savedUseKeycloak || forcedRefreshCount >= 1 || tokens?.refreshToken.isNullOrBlank()) {
+            return null
+        }
+
+        Log.w("MaviVPN", "Server rejected connection. Forcing a Keycloak refresh before retrying.")
+        return when (val tokenResult = runBlocking { tokenManager.refreshAccessToken() }) {
+            is TokenAcquireResult.Usable -> {
+                onRefreshSucceeded()
+                tokenResult.accessToken
+            }
+            is TokenAcquireResult.TemporaryFailure -> {
+                Log.w("MaviVPN", "Forced Keycloak refresh temporarily failed (${tokenResult.message}).")
+                null
+            }
+            is TokenAcquireResult.NeedsLogin -> {
+                // Keycloak itself refused the refresh (tokens are invalidated)
+                // or the login changed; the next token acquisition handles it.
                 Log.e("MaviVPN", "Forced Keycloak refresh failed: ${tokenResult.message}")
                 null
             }
