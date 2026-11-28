@@ -186,6 +186,17 @@ mod tests {
     }
 
     #[test]
+    fn http_status_rejection_retries_with_backoff() {
+        // H3/H2 answer every authenticate_client failure with the same status,
+        // including temporary session-quota or IP-pool exhaustion.
+        let err = anyhow::anyhow!("Server rejected connection: HTTP 401 Unauthorized");
+        assert!(matches!(
+            compute_reconnect_delay(Err(err), Duration::from_secs(5)),
+            ReconnectDecision::Reconnect { .. }
+        ));
+    }
+
+    #[test]
     fn permanent_mtu_mismatch_stops() {
         let err = anyhow::anyhow!("MTU mismatch");
         assert!(matches!(

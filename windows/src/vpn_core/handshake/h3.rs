@@ -78,7 +78,8 @@ pub(super) async fn connect_and_handshake_h3(
         .map_err(|e| anyhow::anyhow!("H3 recv_response failed: {e}"))?;
 
     if resp.status() != http::StatusCode::OK {
-        anyhow::bail!("AUTH_FAILED: Server returned HTTP {}", resp.status());
+        // Authentication and temporary capacity failures share this response.
+        anyhow::bail!("Server rejected connection: HTTP {}", resp.status());
     }
     if resp
         .headers()
@@ -171,6 +172,7 @@ fn append_capsule_chunk(capsule_buf: &mut Vec<u8>, chunk: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+    use std::sync::Arc;
 
     fn config_message() -> ControlMessage {
         ControlMessage::Config {
@@ -272,5 +274,88 @@ mod tests {
         masque::encode_capsule(CAPSULE_MAVI_CONFIG, &[0xde, 0xad, 0xbe, 0xef], &mut buf);
 
         assert!(drain_mavi_config_capsule(&mut buf).is_err());
+    }
+
+    #[tokio::test]
+    async fn http_status_rejection_is_retryable() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let cert = rustls::pki_types::CertificateDer::from(generated.cert.der().to_vec());
+            let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+                generated.signing_key.serialize_der().into(),
+            );
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key)
+                .unwrap();
+            server_tls.alpn_protocols = vec![b"h3".to_vec()];
+            let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+                quinn::crypto::rustls::QuicServerConfig::try_from(server_tls).unwrap(),
+            ));
+            let server =
+                quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert).unwrap();
+            let mut client_tls = rustls::ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            client_tls.alpn_protocols = vec![b"h3".to_vec()];
+            let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            let client_config = quinn::ClientConfig::new(Arc::new(
+                quinn::crypto::rustls::QuicClientConfig::try_from(client_tls).unwrap(),
+            ));
+            client.set_default_client_config(client_config);
+            let server_addr = server.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let connection = server.accept().await.unwrap().await.unwrap();
+                let mut h3 = ::h3::server::builder()
+                    .enable_extended_connect(true)
+                    .build::<_, bytes::Bytes>(H3QuinnConnection::new(connection.clone()))
+                    .await
+                    .unwrap();
+                let (request, mut stream) = h3
+                    .accept()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .resolve_request()
+                    .await
+                    .unwrap();
+                assert_eq!(request.headers()["authorization"], "Bearer valid-token");
+                // Bad credentials and exhausted session/IP capacity share this status.
+                stream
+                    .send_response(http::Response::builder().status(401).body(()).unwrap())
+                    .await
+                    .unwrap();
+                stream.finish().await.unwrap();
+                tokio::select! {
+                    _ = connection.closed() => {},
+                    _ = h3.accept() => {},
+                }
+            });
+            let connection = client
+                .connect(server_addr, "localhost")
+                .unwrap()
+                .await
+                .unwrap();
+            let error = connect_and_handshake_h3(connection, "valid-token".into())
+                .await
+                .err()
+                .expect("HTTP 401 must fail the handshake");
+            let message = error.to_string();
+            assert_eq!(message, "Server rejected connection: HTTP 401 Unauthorized");
+            assert!(!shared::session_errors::is_permanent_session_error(
+                &message,
+                &[]
+            ));
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
