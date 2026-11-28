@@ -148,12 +148,7 @@ pub(super) async fn connect_and_handshake(
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
 
-    // HTTP/3 transport requires h3. Raw mode keeps mavivpn as the preferred ALPN.
-    client_crypto.alpn_protocols = if effective_http3_framing {
-        vec![b"h3".to_vec()]
-    } else {
-        vec![b"mavivpn".to_vec(), b"h3".to_vec()]
-    };
+    client_crypto.alpn_protocols = alpn_protocols(effective_http3_framing);
 
     // Resolve endpoint and connect
     let resolve_started = Instant::now();
@@ -276,6 +271,18 @@ pub(super) async fn connect_and_handshake(
     validate_control_message_mtu(&config, mtu_cfg.local_tun_mtu).map_err(|e| anyhow::anyhow!(e))?;
 
     Ok((TunnelConnection::Quic(connection), config, h3_guard))
+}
+
+/// Raw and HTTP/3 modes are different wire protocols. Advertise exactly the
+/// protocol the client speaks: a censorship-resistant server offers only h3
+/// and treats it as authoritative, so it would wait for HTTP/3 while the
+/// client sends raw bincode auth until the pre-auth timeout.
+fn alpn_protocols(effective_http3_framing: bool) -> Vec<Vec<u8>> {
+    if effective_http3_framing {
+        vec![b"h3".to_vec()]
+    } else {
+        vec![b"mavivpn".to_vec()]
+    }
 }
 
 pub fn order_resolved_addrs(addrs: &mut [SocketAddr], endpoint: &str) {
