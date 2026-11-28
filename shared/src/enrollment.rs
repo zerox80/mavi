@@ -329,9 +329,13 @@ pub mod client {
         if url.scheme() == "https" {
             return Ok(());
         }
-        let loopback = url
-            .host_str()
-            .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"));
+        // `host_str()` keeps the brackets of IPv6 hosts, so compare the parsed host instead.
+        let loopback = match url.host() {
+            Some(url::Host::Domain(host)) => host == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+            Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+            None => false,
+        };
         if url.scheme() == "http" && loopback {
             return Ok(());
         }
@@ -467,6 +471,27 @@ mod tests {
             ),
             "https://panel.example.com/enroll/short".into(),
         ] {
+            assert!(EnrollmentRequest::parse(&link).is_err(), "accepted {link}");
+        }
+    }
+
+    #[cfg(feature = "oauth-client")]
+    #[test]
+    fn enrollment_links_allow_plain_http_only_for_loopback_hosts() {
+        use client::EnrollmentRequest;
+
+        let ticket = "A".repeat(43);
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let link = format!("http://{host}:8081/enroll/{ticket}");
+            let expected = format!("http://{host}:8081/api/v1/enrollment/redeem");
+            let request = EnrollmentRequest::parse(&link).unwrap();
+            assert_eq!(request.redemption_url().as_str(), expected);
+        }
+        let panel = "http%3A%2F%2F%5B%3A%3A1%5D%3A8081";
+        let deep_link = format!("mavivpn://enroll?ticket={ticket}&panel={panel}");
+        assert!(EnrollmentRequest::parse(&deep_link).is_ok());
+        for host in ["[::2]", "[fe80::1]", "[::ffff:127.0.0.1]", "127.0.0.2"] {
+            let link = format!("http://{host}:8081/enroll/{ticket}");
             assert!(EnrollmentRequest::parse(&link).is_err(), "accepted {link}");
         }
     }
