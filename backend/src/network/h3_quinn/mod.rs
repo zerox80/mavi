@@ -4,9 +4,10 @@
 #![allow(missing_docs)]
 
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{self, ready, Poll},
 };
 
@@ -34,11 +35,44 @@ pub use stream::{BidiStream, RecvStream, SendStream};
 /// `BoxStream` with Sync trait
 type BoxStreamSync<'a, T> = Pin<Box<dyn Stream<Item = T> + Sync + Send + 'a>>;
 
+/// Resolves once an accepted stream's send side is done: everything sent was
+/// acknowledged after `finish`, the peer stopped the stream, or the connection
+/// was lost.
+pub type SendDelivered = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Delivery tracking for accepted bidirectional streams. h3 hides the QUIC
+/// stream inside its `RequestStream`, so a handler that must flush a final
+/// response before dropping the connection looks the stream up here by id.
+/// The server accepts one request per connection, so this holds very few
+/// entries and is freed together with the connection wrapper.
+#[derive(Clone, Default)]
+pub struct SendDeliveries(Arc<Mutex<HashMap<u64, SendDelivered>>>);
+
+impl SendDeliveries {
+    fn track(&self, stream: &quinn::SendStream) {
+        let stopped = stream.stopped();
+        let delivered: SendDelivered = Box::pin(async move {
+            let _ = stopped.await;
+        });
+        self.lock().insert(stream.id().into(), delivered);
+    }
+
+    /// Takes the delivery future of the accepted stream `id`, if tracked.
+    pub fn take(&self, id: quic::StreamId) -> Option<SendDelivered> {
+        self.lock().remove(&id.into_inner())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<u64, SendDelivered>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A QUIC connection backed by Quinn
 ///
 /// Implements a [`quic::Connection`] backed by a [`quinn::Connection`].
 pub struct Connection {
     conn: quinn::Connection,
+    deliveries: SendDeliveries,
     incoming_bi: BoxStreamSync<'static, <AcceptBi<'static> as Future>::Output>,
     opening_bi: Option<BoxStreamSync<'static, <OpenBi<'static> as Future>::Output>>,
     incoming_uni: BoxStreamSync<'static, <AcceptUni<'static> as Future>::Output>,
@@ -53,11 +87,17 @@ impl Connection {
     ) -> Self {
         Self {
             conn: conn.clone(),
+            deliveries: SendDeliveries::default(),
             incoming_bi: incoming_bi_stream(conn.clone(), pre_bi),
             opening_bi: None,
             incoming_uni: incoming_uni_stream(conn, pre_uni),
             opening_uni: None,
         }
+    }
+
+    /// Handle for awaiting delivery of responses on accepted streams.
+    pub fn send_deliveries(&self) -> SendDeliveries {
+        self.deliveries.clone()
     }
 
     /// Create a [`Connection`] from a [`quinn::Connection`] and a pre-accepted uni stream.
@@ -116,6 +156,7 @@ where
         let (send, recv) = ready!(self.incoming_bi.poll_next_unpin(cx))
             .expect("self.incoming_bi BoxStream never returns None")
             .map_err(convert_connection_error)?;
+        self.deliveries.track(&send);
         Poll::Ready(Ok(Self::BidiStream {
             send: Self::SendStream::new(send),
             recv: Self::RecvStream::new(recv),

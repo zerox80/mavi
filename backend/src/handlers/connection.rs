@@ -15,7 +15,10 @@ use crate::state::AppState;
 use crate::handlers::auth::authenticate_client;
 use crate::handlers::h3::handle_h3_connection;
 use crate::handlers::tunnel::run_tunnel;
-use crate::handlers::utils::{emulate_http3, negotiated_alpn, negotiated_sni, IpGuard};
+use crate::handlers::utils::{
+    emulate_http3, flush_before_close, negotiated_alpn, negotiated_sni, send_stream_delivered,
+    IpGuard,
+};
 
 pub(super) mod reauth;
 use reauth::reauth_listener;
@@ -396,6 +399,9 @@ async fn handle_established_connection(
             if let Ok(framed) = encode_control_message_frame(&err_payload) {
                 let _ = send_stream.write_all(&framed).await;
                 let _ = send_stream.finish();
+                // Returning drops the last connection handle, whose implicit
+                // close would discard the not yet transmitted error frame.
+                flush_before_close(&connection, send_stream_delivered(&send_stream)).await;
             }
             return Err(anyhow::anyhow!("Unauthorized: {e}"));
         }
