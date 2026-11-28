@@ -12,11 +12,13 @@ pub(crate) const RECONNECT_MAX_SECS: u64 = 30;
 /// off forever. The cross-platform markers (explicit auth failures, MTU) live
 /// in [`shared::session_errors`] — previously this list duplicated them and
 /// had drifted (it was missing `unsupported VPN MTU`, so an out-of-range
-/// server MTU retried forever on Windows).
+/// server MTU retried forever on Windows). A Keycloak session without a
+/// refresh task cannot renew an expired token, so it also needs a new login.
 const WINDOWS_PERMANENT_MARKERS: &[&str] = &[
     "was not applied to adapter",
     "IPV6_SETUP_FAILED",
     "DNS_SETUP_FAILED",
+    shared::ipc::KEYCLOAK_LOGIN_REQUIRED_PREFIX,
 ];
 
 /// Sleeps up to `delay`, but returns as soon as `running` is cleared.
@@ -246,6 +248,18 @@ mod tests {
         assert!(matches!(
             compute_reconnect_delay(Err(err), Duration::from_secs(2)),
             ReconnectDecision::Reconnect { .. }
+        ));
+    }
+
+    #[test]
+    fn keycloak_login_required_stops() {
+        let err = anyhow::anyhow!(
+            "{} Access token expired and no refresh token is available.",
+            shared::ipc::KEYCLOAK_LOGIN_REQUIRED_PREFIX
+        );
+        assert!(matches!(
+            compute_reconnect_delay(Err(err), Duration::from_secs(5)),
+            ReconnectDecision::PermanentFailure { .. }
         ));
     }
 }
