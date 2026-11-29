@@ -133,10 +133,10 @@ where
         .unwrap_or_else(|| anyhow::anyhow!("TCP connection failed for every resolved address")))
 }
 
-async fn establish_h2(
-    tls: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
-    token: String,
-) -> Result<(Http2Session, ControlMessage)> {
+async fn establish_h2<T>(tls: T, token: String) -> Result<(Http2Session, ControlMessage)>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let mut builder = h2::client::Builder::new();
     builder
         .initial_window_size(shared::http2::CLIENT_INITIAL_STREAM_WINDOW_SIZE)
@@ -175,7 +175,7 @@ async fn establish_h2(
         .await
         .context("HTTP/2 CONNECT-IP response failed")?;
     if response.status() != http::StatusCode::OK {
-        anyhow::bail!("AUTH_FAILED: server returned HTTP {}", response.status());
+        return Err(super::rejected_http_status(response.status()));
     }
     if response
         .headers()
@@ -301,11 +301,47 @@ async fn receive_capsules(
 
 #[cfg(test)]
 mod tests {
-    use super::connect_protected;
+    use super::{connect_protected, establish_h2};
+    use bytes::Bytes;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+
+    #[tokio::test]
+    async fn non_200_reply_is_a_retryable_server_rejection() {
+        // Bad credentials and temporary capacity exhaustion share this reply,
+        // so it must not carry the permanent AUTH_FAILED marker.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (client, server) = tokio::io::duplex(65536);
+            let peer = tokio::spawn(async move {
+                let mut builder = h2::server::Builder::new();
+                builder.enable_connect_protocol();
+                let mut connection = builder.handshake::<_, Bytes>(server).await.unwrap();
+                let (_request, mut respond) = connection.accept().await.unwrap().unwrap();
+                respond
+                    .send_response(
+                        http::Response::builder().status(401).body(()).unwrap(),
+                        true,
+                    )
+                    .unwrap();
+                let _ = connection.accept().await;
+            });
+            let error = establish_h2(client, "valid-token".into())
+                .await
+                .err()
+                .expect("a 401 reply must fail the handshake")
+                .to_string();
+            assert_eq!(error, "Server rejected connection: HTTP 401 Unauthorized");
+            assert!(!shared::session_errors::is_permanent_session_error(
+                &error,
+                &[]
+            ));
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn connect_protected_invokes_protection_before_returning_stream() {
