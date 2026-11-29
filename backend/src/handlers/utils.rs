@@ -2,11 +2,50 @@
 use crate::state::AppState;
 use anyhow::Result;
 use std::{
+    future::Future,
     net::{Ipv4Addr, Ipv6Addr},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 use tracing::info;
+
+/// Longest time a rejected connection stays open so its final response can
+/// reach the peer. Far below the pre-auth budget, so a peer that never
+/// acknowledges cannot hold its setup slot much longer than an honest one.
+pub const REJECTION_FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Lets an already queued final response reach the peer before the caller
+/// drops the connection. Closing a Quinn connection (explicitly, through h3's
+/// `Drop`, or implicitly when its last handle goes away) discards stream data
+/// that has not been transmitted yet, and the connection driver usually has
+/// not run between the last write and the handler's return.
+///
+/// Returns when `delivered` resolves (see [`send_stream_delivered`]), when the
+/// connection closes, or after [`REJECTION_FLUSH_TIMEOUT`], whichever is first.
+pub async fn flush_before_close(
+    connection: &quinn::Connection,
+    delivered: impl Future<Output = ()>,
+) {
+    let _ = tokio::time::timeout(REJECTION_FLUSH_TIMEOUT, async {
+        tokio::select! {
+            () = delivered => {}
+            _ = connection.closed() => {}
+        }
+    })
+    .await;
+}
+
+/// Resolves once the peer acknowledged everything sent on `stream` after
+/// `finish`, stopped the stream, or the connection was lost.
+pub fn send_stream_delivered(
+    stream: &quinn::SendStream,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let stopped = stream.stopped();
+    Box::pin(async move {
+        let _ = stopped.await;
+    })
+}
 
 /// Convert an IPv4 dotted-decimal netmask to a CIDR prefix length in bits.
 /// Non-contiguous masks (not realistic on a VPN subnet) fall back to `/32`.
@@ -57,10 +96,14 @@ pub fn negotiated_sni(connection: &quinn::Connection) -> Option<String> {
 }
 
 pub async fn emulate_http3(conn: &quinn::Connection, stream: &mut quinn::SendStream) -> Result<()> {
-    if let Ok(mut ctrl) = conn.open_uni().await {
-        let _ = ctrl.write_all(&[0x00, 0x04, 0x00]).await;
-        let _ = ctrl.finish();
-    }
+    let ctrl_delivered = match conn.open_uni().await {
+        Ok(mut ctrl) => {
+            let _ = ctrl.write_all(&[0x00, 0x04, 0x00]).await;
+            let _ = ctrl.finish();
+            Some(send_stream_delivered(&ctrl))
+        }
+        Err(_) => None,
+    };
     let mut resp = vec![0x01, 0x19];
     resp.extend_from_slice(&[
         0x00, 0x00, 0xd9, 0x5f, 0x4d, 0x84, 0xaa, 0x63, 0x55, 0xe7, 0x5f, 0x1d, 0x87, 0x49, 0x7c,
@@ -72,7 +115,14 @@ pub async fn emulate_http3(conn: &quinn::Connection, stream: &mut quinn::SendStr
     resp.extend_from_slice(body);
     let _ = stream.write_all(&resp).await;
     let _ = stream.finish();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let response_delivered = send_stream_delivered(stream);
+    flush_before_close(conn, async move {
+        if let Some(ctrl_delivered) = ctrl_delivered {
+            ctrl_delivered.await;
+        }
+        response_delivered.await;
+    })
+    .await;
     Ok(())
 }
 
