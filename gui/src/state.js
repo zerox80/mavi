@@ -13,6 +13,8 @@ export const state = {
   sessionConnection: null, // Snapshot of the profile used for this session.
   vpnState: 'Stopped',
   lastError: null,
+  // last_error already toasted for the current Failed state (status repeats every 2 s).
+  failureToastError: null,
   // Session wall clock
   sessionStart: null,
   // Startup blocks persistence until load_prefs succeeds.

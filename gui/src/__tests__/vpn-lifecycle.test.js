@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { state } from '../state.js';
 import { connect, applyStatus, disconnect, toggleConnection } from '../vpn.js';
 import { invoke } from '../api.js';
+import { showToast } from '../toast.js';
 
 vi.mock('../api.js', () => ({ invoke: vi.fn() }));
 vi.mock('../connections.js', () => ({ updateConnectionListState: vi.fn() }));
@@ -51,6 +52,22 @@ it('keeps a pending browser login cancellable through service status updates', a
   finishLogin('Connected');
   await pending;
   expect(state.hero).toBe('off');
+});
+
+it('toasts a repeated failure again after the service accepts a new start', async () => {
+  const failed = { service_available: true, state: 'Failed', last_error: 'Auth failed' };
+  invoke.mockImplementation(async (command) => {
+    if (command === 'vpn_connect') return 'Connected';
+    if (command === 'vpn_status') return failed;
+  });
+  state.failureToastError = null;
+  applyStatus(failed);
+  applyStatus(failed);
+  expect(showToast).toHaveBeenCalledTimes(1);
+
+  await connect();
+  expect(showToast).toHaveBeenCalledTimes(2);
+  expect(showToast).toHaveBeenLastCalledWith('Auth failed', 'error');
 });
 
 it('does not disconnect a newer session when an older start reply arrives late', async () => {
