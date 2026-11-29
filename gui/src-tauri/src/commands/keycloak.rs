@@ -359,6 +359,13 @@ async fn token_refresh_loop(app: AppHandle, mut session: KeycloakSession, sessio
                     "Keycloak access-token refresh failed due to network error"
                 );
             }
+            // Transient: a locked/unavailable keyring keeps the session and its
+            // refresh token; the next tick reads it again.
+            Err(TickError::SecretRead(error)) => warn!(
+                connection_id = %session.connection_id,
+                error = %error,
+                "Could not read Keycloak refresh token from keyring; will retry"
+            ),
             Err(TickError::NeedsLogin(msg)) => {
                 warn!(
                     connection_id = %session.connection_id,
