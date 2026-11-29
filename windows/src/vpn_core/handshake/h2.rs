@@ -187,7 +187,8 @@ async fn establish_h2(
         .await
         .context("HTTP/2 CONNECT-IP response failed")?;
     if response.status() != http::StatusCode::OK {
-        anyhow::bail!("AUTH_FAILED: server returned HTTP {}", response.status());
+        // Authentication and temporary capacity failures share this response.
+        anyhow::bail!("Server rejected connection: HTTP {}", response.status());
     }
     if response
         .headers()
@@ -359,5 +360,58 @@ mod tests {
                 .is_err());
             thread.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn http_status_rejection_is_retryable() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            use sha2::Digest;
+            let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let cert = rustls::pki_types::CertificateDer::from(generated.cert.der().to_vec());
+            let pin = sha2::Sha256::digest(cert.as_ref()).to_vec();
+            let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+                generated.signing_key.serialize_der().into(),
+            );
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap();
+            tls.alpn_protocols = vec![b"h2".to_vec()];
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = listener.local_addr().unwrap().to_string();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let tls = acceptor.accept(tcp).await.unwrap();
+                let mut builder = h2::server::Builder::new();
+                builder.enable_connect_protocol();
+                let mut connection = builder.handshake::<_, Bytes>(tls).await.unwrap();
+                let (_request, mut respond) = connection.accept().await.unwrap().unwrap();
+                // Bad credentials and exhausted session/IP capacity share this status.
+                respond
+                    .send_response(
+                        http::Response::builder().status(401).body(()).unwrap(),
+                        true,
+                    )
+                    .unwrap();
+                let _ = connection.accept().await;
+            });
+            let error = connect_and_handshake_h2(&endpoint, "valid-token".into(), vec![pin])
+                .await
+                .err()
+                .expect("HTTP 401 must fail the handshake");
+            let message = error.to_string();
+            assert_eq!(message, "Server rejected connection: HTTP 401 Unauthorized");
+            assert!(!shared::session_errors::is_permanent_session_error(
+                &message,
+                &[]
+            ));
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
