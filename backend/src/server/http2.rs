@@ -39,7 +39,64 @@ const MAX_CONNECTIONS: usize = 1_000;
 const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 100;
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTHENTICATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pause after running out of descriptors or memory, so a full table does not
+/// turn the accept loop into a hot loop while connections drain.
+const ACCEPT_RESOURCE_BACKOFF: Duration = Duration::from_millis(100);
 type ResponseBody = BoxBody<Bytes, Infallible>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptErrorAction {
+    /// The pending connection failed (Linux reports its network errors from
+    /// `accept`); the listener is fine, so accept the next one immediately.
+    Retry,
+    /// Resource exhaustion or an unknown error: wait briefly, then retry.
+    Backoff,
+    /// The listening socket itself is unusable, so every retry would fail the
+    /// same way. Remote peers cannot cause these.
+    Fatal,
+}
+
+fn accept_error_action(error: &std::io::Error) -> AcceptErrorAction {
+    match error.raw_os_error() {
+        Some(
+            libc::ECONNABORTED
+            | libc::EINTR
+            | libc::EPERM
+            | libc::EPROTO
+            | libc::ETIMEDOUT
+            | libc::ENETDOWN
+            | libc::ENETUNREACH
+            | libc::ENOPROTOOPT
+            | libc::EHOSTDOWN
+            | libc::EHOSTUNREACH
+            | libc::ENONET
+            | libc::EOPNOTSUPP,
+        ) => AcceptErrorAction::Retry,
+        Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL | libc::EFAULT) => {
+            AcceptErrorAction::Fatal
+        }
+        // EMFILE, ENFILE, ENOBUFS, ENOMEM and anything unforeseen.
+        _ => AcceptErrorAction::Backoff,
+    }
+}
+
+/// Keeps the listener alive across transient `accept` failures; only errors
+/// that make the listening socket itself unusable are returned.
+async fn recover_from_accept_error(error: std::io::Error) -> Result<()> {
+    match accept_error_action(&error) {
+        AcceptErrorAction::Retry => {
+            warn!(%error, "HTTP/2 TCP accept failed; accepting the next connection");
+        }
+        AcceptErrorAction::Backoff => {
+            warn!(%error, "HTTP/2 TCP accept failed; retrying after a short backoff");
+            tokio::time::sleep(ACCEPT_RESOURCE_BACKOFF).await;
+        }
+        AcceptErrorAction::Fatal => {
+            return Err(error).context("HTTP/2 TCP accept failed");
+        }
+    }
+    Ok(())
+}
 
 /// A bound HTTP/2 CONNECT-IP listener.
 pub struct Http2Listener {
@@ -95,11 +152,13 @@ impl Http2Listener {
         let pending_limit = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_CONNECTIONS));
 
         loop {
-            let (tcp_stream, peer_addr) = self
-                .listener
-                .accept()
-                .await
-                .context("HTTP/2 TCP accept failed")?;
+            let (tcp_stream, peer_addr) = match self.listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    recover_from_accept_error(error).await?;
+                    continue;
+                }
+            };
             if self.state.auth_rate_limiter.is_blocked(peer_addr.ip()) {
                 continue;
             }
