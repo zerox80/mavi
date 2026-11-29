@@ -10,6 +10,12 @@ enum class VpnConnectionState {
     val canPause: Boolean get() = this == CONNECTED || this == RECONNECTING
 }
 
+/**
+ * Stored credentials may only be wiped while no tunnel session is alive. A
+ * connecting, reconnecting or paused session still needs them to (re)connect.
+ */
+internal fun credentialWipeAllowed(state: VpnConnectionState): Boolean = !state.canStop
+
 /** UI lifetime covers the whole worker session, including handshake and retries.
  * Callers serialize updates with the service's session-generation lock. */
 internal class VpnConnectionStatus {
