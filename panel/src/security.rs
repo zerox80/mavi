@@ -73,15 +73,22 @@ fn build_cookie(name: &'static str, value: &str, insecure_http: bool, max_age: i
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut found = None;
     for header in headers.get_all(header::COOKIE) {
-        let header = header.to_str().ok()?;
-        for pair in header.split(';') {
-            let (candidate, value) = pair.trim().split_once('=')?;
-            if candidate == name {
-                if found.is_some() || value.is_empty() {
-                    return None;
-                }
-                found = Some(value.to_string());
+        // Parse raw bytes and skip malformed pairs, so an unrelated cookie (nameless,
+        // empty after a trailing separator, or non-ASCII) cannot hide the requested one.
+        for pair in header.as_bytes().split(|byte| *byte == b';') {
+            let pair = pair.trim_ascii();
+            let Some(separator) = pair.iter().position(|byte| *byte == b'=') else {
+                continue;
+            };
+            let (candidate, value) = pair.split_at(separator);
+            if candidate != name.as_bytes() {
+                continue;
             }
+            let value = std::str::from_utf8(&value[1..]).ok()?;
+            if found.is_some() || value.is_empty() {
+                return None;
+            }
+            found = Some(value.to_string());
         }
     }
     found
@@ -216,6 +223,50 @@ mod tests {
             HeaderValue::from_static("__Host-mavi_session=abc; __Host-mavi_session=def"),
         );
         assert!(cookie_value(&headers, SESSION_COOKIE).is_none());
+    }
+
+    fn cookie_headers(values: &[&[u8]]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::COOKIE, HeaderValue::from_bytes(value).unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn cookie_parsing_skips_malformed_unrelated_cookies() {
+        let cases: [&[&[u8]]; 6] = [
+            &[b"consent; __Host-mavi_session=abc"],
+            &[b"__Host-mavi_session=abc; "],
+            &[b"; ;__Host-mavi_session=abc;;"],
+            &[b"lang=\xc3\xa4; __Host-mavi_session=abc; =x"],
+            &[b"lang=\xc3\xa4\xff", b"__Host-mavi_session=abc"],
+            &[b"__Host-mavi_session=abc", b"consent"],
+        ];
+        for values in cases {
+            assert_eq!(
+                cookie_value(&cookie_headers(values), SESSION_COOKIE).as_deref(),
+                Some("abc"),
+                "{values:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cookie_parsing_still_rejects_missing_empty_and_duplicate_values() {
+        let cases: [&[&[u8]]; 5] = [
+            &[b"consent; other=1"],
+            &[b"consent; __Host-mavi_session=; other=1"],
+            &[b"consent; __Host-mavi_session=abc; lang=\xc3\xa4; __Host-mavi_session=def"],
+            &[b"__Host-mavi_session=abc; ", b"consent; __Host-mavi_session=def"],
+            &[b"__Host-mavi_session=abc", b"__Host-mavi_session=\xff"],
+        ];
+        for values in cases {
+            assert!(
+                cookie_value(&cookie_headers(values), SESSION_COOKIE).is_none(),
+                "{values:?}"
+            );
+        }
     }
 
     #[test]
