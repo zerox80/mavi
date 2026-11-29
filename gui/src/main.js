@@ -15,6 +15,7 @@ import {
 } from './vpn.js';
 import { startSessionClock } from './clock.js';
 import { showToast } from './toast.js';
+import { SESSION_EXPIRED_MESSAGE } from './utils.js';
 
 // ============================================================================
 // Init
@@ -69,7 +70,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // backend stopped the tunnel. Prompt the user — the next Connect re-opens
     // the browser login.
     await listen('kc-needs-login', () => {
-      showToast('Your session expired — click Connect to log in again.', 'error');
+      showToast(SESSION_EXPIRED_MESSAGE, 'error');
       refreshStatus();
     });
   } catch (e) {

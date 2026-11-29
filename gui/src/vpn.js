@@ -60,6 +60,9 @@ export async function connect() {
     // browser login when there is no refresh token or it has been rejected.
     await invoke('vpn_connect', { config, connectionId: conn.id, requestId, forceLogin: false });
     if (isStaleConnectAttempt(attempt)) return;
+    // The service cleared its last error for this session, so a new failure
+    // gets its own toast even if the error text repeats the previous one.
+    state.failureToastError = null;
     state.pendingConnect = false;
     // Immediately fetch the real status instead of waiting up to 2s for
     // the next poller tick. This prevents the UI from showing "Connecting..."
@@ -131,6 +134,8 @@ export function applyStatus(status) {
   state.activeEndpoint = status.endpoint || null;
   state.vpnState = status.state || (state.running ? 'Connected' : 'Stopped');
   state.lastError = status.last_error || null;
+  // Leaving Failed re-arms the failure toast for the next failure.
+  if (state.vpnState !== 'Failed') state.failureToastError = null;
   if (!state.pendingConnect && state.sessionConnection &&
       state.activeEndpoint && state.sessionConnection.endpoint !== state.activeEndpoint) {
     state.sessionConnection = null;
@@ -161,7 +166,12 @@ export function applyStatus(status) {
     state.sessionStart = null;
     btn.disabled = !activeConn();
     btn.title = activeConn() ? '' : 'Select or add a saved connection first';
-    if (state.lastError) showToast(friendlyError(state.lastError), 'error');
+    // vpn-status-update repeats every 2 s: toast once per failure or new error
+    // text, so a friendlier toast shown meanwhile is not overwritten.
+    if (state.lastError && state.lastError !== state.failureToastError) {
+      state.failureToastError = state.lastError;
+      showToast(friendlyError(state.lastError), 'error');
+    }
   } else if (nextHero === 'on') {
     state.disconnecting = false;
     // First transition into 'on' stamps sessionStart

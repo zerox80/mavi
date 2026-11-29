@@ -12,8 +12,13 @@ export function escapeHtml(s) {
   );
 }
 
+// Prefix the service puts on last_error when the Keycloak session cannot be renewed.
+const KEYCLOAK_LOGIN_REQUIRED_PREFIX = 'KEYCLOAK_LOGIN_REQUIRED:';
+export const SESSION_EXPIRED_MESSAGE = 'Your session expired — click Connect to log in again.';
+
 export function friendlyError(e) {
   const s = String(e);
+  if (s.startsWith(KEYCLOAK_LOGIN_REQUIRED_PREFIX)) return SESSION_EXPIRED_MESSAGE;
   if (
     s.includes('10061') ||
     s.includes('connection refused') ||
