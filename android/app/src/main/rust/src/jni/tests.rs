@@ -66,6 +66,28 @@ fn classify_config_errors() {
     assert_eq!(classify_init_error("invalid address"), INIT_FATAL_CONFIG);
 }
 
+#[tokio::test]
+async fn invalid_endpoint_port_is_permanent_config_error() {
+    // Resolve exactly like the handshake does; the port is parsed before any
+    // DNS lookup, so this needs no network. Retrying would loop forever.
+    for endpoint in [
+        "vpn.example.com:",
+        "vpn.example.com:abc",
+        "vpn.example.com:70000",
+    ] {
+        let Err(error) = tokio::net::lookup_host(endpoint).await else {
+            panic!("{endpoint} must not resolve");
+        };
+        let message = anyhow::Error::from(error).to_string();
+        assert!(message.contains("invalid port value"), "{endpoint}: {message}");
+        assert_eq!(
+            classify_init_error(&message),
+            INIT_FATAL_CONFIG,
+            "{endpoint}"
+        );
+    }
+}
+
 #[test]
 fn classify_mtu_errors_as_permanent_config() {
     // A server/client MTU mismatch cannot be fixed by retrying.
