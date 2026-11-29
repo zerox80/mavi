@@ -263,6 +263,7 @@ pub fn handle_start_request(
             abort
         });
 
+        let has_token_refresher = refresh_abort.is_some();
         guard.set_task(tokio::spawn(async move {
             if let Err(e) = vpn_core::run_vpn(
                 config,
@@ -272,6 +273,7 @@ pub fn handle_start_request(
                 task_runtime.assigned_ip.clone(),
                 task_runtime.current_token.clone(),
                 task_runtime.token_updated.clone(),
+                has_token_refresher,
             )
             .await
             {

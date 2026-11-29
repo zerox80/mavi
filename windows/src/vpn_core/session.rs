@@ -108,6 +108,36 @@ async fn wait_until_stopped(running: &Arc<AtomicBool>) {
     }
 }
 
+/// Returns the access token for a Keycloak session, or `None` once stopped.
+///
+/// Only the service refresh task started by `StartWithKeycloak` publishes new
+/// tokens. Without it (a login that yielded no refresh token) an expired token
+/// can never recover, so fail with the login-required marker instead of
+/// waiting until the user stops the session.
+pub(super) async fn keycloak_access_token(
+    runtime: &VpnRuntimeState,
+    seed_token: &str,
+) -> Result<Option<String>> {
+    if runtime.has_token_refresher() {
+        let token = shared::kc_oauth::wait_for_usable_access_token(
+            || runtime.current_token_or(seed_token),
+            || runtime.is_running(),
+            HANDSHAKE_TIMEOUT_SECS,
+        )
+        .await;
+        return Ok(token);
+    }
+    // An IPC UpdateToken may still have pushed a fresh token before this attempt.
+    let token = runtime.current_token_or(seed_token);
+    if shared::kc_oauth::is_access_token_usable(&token, 0) {
+        return Ok(Some(token));
+    }
+    bail!(
+        "{} Access token expired and no refresh token is available. Please log in again.",
+        crate::ipc::KEYCLOAK_LOGIN_REQUIRED_PREFIX
+    )
+}
+
 /// Manages a single active VPN session (handshake + packet pumping).
 pub(super) async fn run(
     config: &Config,
@@ -131,13 +161,7 @@ pub(super) async fn run(
     // since this session's config was captured). Fall back to the seed token if
     // the lock is poisoned.
     let token = if config.kc_auth.unwrap_or(false) {
-        let Some(token) = shared::kc_oauth::wait_for_usable_access_token(
-            || runtime.current_token_or(&config.token),
-            || runtime.is_running(),
-            HANDSHAKE_TIMEOUT_SECS,
-        )
-        .await
-        else {
+        let Some(token) = keycloak_access_token(runtime, &config.token).await? else {
             return Ok(SessionEnd::UserStopped);
         };
         token
