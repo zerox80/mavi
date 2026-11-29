@@ -88,15 +88,38 @@ fn validate_server_mtu_rejects_unsupported_value() {
 fn raw_server_config_rejects_server_error() {
     let bytes = bincode::serde::encode_to_vec(
         &ControlMessage::Error {
-            message: "denied".to_string(),
+            message: "Unauthorized".to_string(),
         },
         bincode::config::standard(),
     )
     .unwrap();
 
-    let err = decode_raw_server_config(&bytes).unwrap_err();
+    let err = decode_raw_server_config(&bytes).unwrap_err().to_string();
 
-    assert!(err.to_string().contains("Server Error: denied"));
+    // The server sends this generic reply for temporary capacity problems
+    // too, so it must use the retryable server-rejection wording.
+    assert_eq!(err, "Server rejected connection: Unauthorized");
+    assert!(!shared::session_errors::is_permanent_session_error(
+        &err,
+        &[]
+    ));
+}
+
+#[test]
+fn http_rejection_uses_retryable_server_rejection_wording() {
+    for status in [
+        http::StatusCode::UNAUTHORIZED,
+        http::StatusCode::FORBIDDEN,
+        http::StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let err = rejected_http_status(status).to_string();
+        assert_eq!(err, format!("Server rejected connection: HTTP {status}"));
+        assert!(!err.contains(shared::session_errors::MARKER_AUTH_FAILED));
+        assert!(!shared::session_errors::is_permanent_session_error(
+            &err,
+            &[]
+        ));
+    }
 }
 
 #[test]

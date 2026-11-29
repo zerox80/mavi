@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use log::info;
+use shared::session_errors::MARKER_SERVER_REJECTED;
 use shared::{compute_quic_mtu_config, control, looks_like_html_response, ControlMessage};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -315,9 +316,26 @@ fn decode_raw_server_config(buf: &[u8]) -> anyhow::Result<ControlMessage> {
     let cfg = control::decode_control_message(buf)?;
 
     if let ControlMessage::Error { message } = &cfg {
-        return Err(anyhow::anyhow!("Server Error: {message}"));
+        return Err(rejected_control_message(message));
     }
     Ok(cfg)
+}
+
+/// Error for a non-200 CONNECT-IP reply (HTTP/3 and HTTP/2).
+///
+/// The server answers bad credentials and temporary capacity/infrastructure
+/// failures (per-principal session limit, exhausted IP pool, JWKS errors, rate
+/// limits) identically, so this uses the retryable shared server-rejection
+/// marker instead of `AUTH_FAILED` (see `shared::session_errors`).
+fn rejected_http_status(status: http::StatusCode) -> anyhow::Error {
+    anyhow::anyhow!("{MARKER_SERVER_REJECTED}: HTTP {status}")
+}
+
+/// Error for an explicit `ControlMessage::Error` reply (raw QUIC and HTTP/3).
+/// Same ambiguity as [`rejected_http_status`]: the server only ever sends a
+/// generic "Unauthorized", whatever the actual reason was.
+fn rejected_control_message(message: &str) -> anyhow::Error {
+    anyhow::anyhow!("{MARKER_SERVER_REJECTED}: {message}")
 }
 
 fn endpoint_host(endpoint: &str) -> String {

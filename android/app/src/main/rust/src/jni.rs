@@ -55,8 +55,11 @@ fn classify_init_error(message: &str) -> jlong {
     {
         return INIT_FATAL_CERT;
     }
-    if msg.contains("server error: unauthorized")
-        || contains_marker(shared::session_errors::MARKER_AUTH_FAILED)
+    // A generic server rejection ("Server rejected connection: Unauthorized" /
+    // "... HTTP 401") is deliberately absent here: the server sends the same
+    // reply for temporary capacity or infrastructure problems, so it must stay
+    // retryable (see `shared::session_errors`). Only explicit failures are fatal.
+    if contains_marker(shared::session_errors::MARKER_AUTH_FAILED)
         || msg.contains("access denied")
         || msg.contains("invalid keycloak token")
         || msg.contains("invalid token")
