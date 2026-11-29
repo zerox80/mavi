@@ -69,8 +69,7 @@ pub async fn start_oauth_flow(
         .append_pair("prompt", "login");
 
     // 4. Open the browser (works on Windows and Linux/Wayland via xdg-open)
-    let url_str = auth_url.as_str().to_string();
-    open_browser(&url_str);
+    launch_browser(auth_url.as_str(), webbrowser::open)?;
 
     // 5. Wait for the redirect callback (5 minute timeout). The shared listener
     //    serves connections concurrently, so a stray or stalled local probe
@@ -123,7 +122,50 @@ pub async fn start_oauth_flow(
         .ok_or_else(|| anyhow::anyhow!("Token response missing access_token"))
 }
 
-/// Open a URL in the default browser (cross-platform via `webbrowser` crate).
-fn open_browser(url: &str) {
-    let _ = webbrowser::open(url);
+/// Open the login page in the default browser (cross-platform via the
+/// `webbrowser` crate). A launch failure ends the flow at once: the callback
+/// listener and PKCE verifier only live for this flow, so waiting would just
+/// time out after five minutes without the user ever seeing why.
+fn launch_browser(url: &str, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<()> {
+    open(url).map_err(|error| {
+        warn!(%error, login_url = %url, "Could not open a web browser for Keycloak login");
+        anyhow::anyhow!(
+            "Could not open a web browser for the Keycloak login ({error}). \
+             Set a default web browser and connect again."
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_browser;
+    use std::io;
+
+    const LOGIN_URL: &str = "https://auth.example.com/realms/vpn/protocol/openid-connect/auth";
+
+    #[test]
+    fn browser_launch_failure_fails_fast_with_actionable_error() {
+        let mut opened = None;
+        let error = launch_browser(LOGIN_URL, |url| {
+            opened = Some(url.to_string());
+            Err(io::Error::new(io::ErrorKind::NotFound, "no browser found"))
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(opened.as_deref(), Some(LOGIN_URL));
+        assert!(error.contains("Could not open a web browser"), "{error}");
+        assert!(error.contains("no browser found"), "{error}");
+        assert!(error.contains("Set a default web browser"), "{error}");
+    }
+
+    #[test]
+    fn successful_browser_launch_continues_the_flow() {
+        let mut opened = None;
+        launch_browser(LOGIN_URL, |url| {
+            opened = Some(url.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(opened.as_deref(), Some(LOGIN_URL));
+    }
 }
