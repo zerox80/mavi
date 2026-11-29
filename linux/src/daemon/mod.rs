@@ -266,6 +266,7 @@ async fn dispatch_request_with_hooks(
                 IpcResponse::Error("VPN is already running".to_string())
             } else {
                 guard.active_config = Some(config.clone());
+                let token_source = scoped::token_source(session_id.as_deref());
                 guard.session_id = session_id;
                 guard.vpn_running.store(true, Ordering::SeqCst);
                 guard.vpn_connected.store(false, Ordering::SeqCst);
@@ -299,6 +300,7 @@ async fn dispatch_request_with_hooks(
                             current_token,
                             refresh_token,
                             persist_tokens,
+                            token_source,
                         )
                         .await
                         {

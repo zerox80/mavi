@@ -17,32 +17,38 @@ async fn http3_capacity_rejection_retries_until_stopped() {
     capacity_rejection_retries_until_stopped(true).await;
 }
 
+/// Loopback QUIC server with a self-signed certificate; returns its cert pin.
+pub(super) fn loopback_server(http3: bool) -> (quinn::Endpoint, String) {
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert = CertificateDer::from(generated.cert.der().to_vec());
+    let pin = Sha256::digest(cert.as_ref())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let key = PrivateKeyDer::Pkcs8(generated.signing_key.serialize_der().into());
+    let mut tls = rustls::ServerConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    tls.alpn_protocols = vec![if http3 {
+        b"h3".to_vec()
+    } else {
+        b"mavivpn".to_vec()
+    }];
+    let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+    ));
+    let server = quinn::Endpoint::server(server_config, "[::1]:0".parse().unwrap()).unwrap();
+    (server, pin)
+}
+
 async fn capacity_rejection_retries_until_stopped(http3: bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let cert = CertificateDer::from(generated.cert.der().to_vec());
-        let pin = Sha256::digest(cert.as_ref())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let key = PrivateKeyDer::Pkcs8(generated.signing_key.serialize_der().into());
-        let mut tls = rustls::ServerConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
-        )
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .unwrap();
-        tls.alpn_protocols = vec![if http3 {
-            b"h3".to_vec()
-        } else {
-            b"mavivpn".to_vec()
-        }];
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(
-            quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
-        ));
-        let server = quinn::Endpoint::server(server_config, "[::1]:0".parse().unwrap()).unwrap();
+        let (server, pin) = loopback_server(http3);
         let config = Config {
             endpoint: server.local_addr().unwrap().to_string(),
             token: "valid-token".into(),
@@ -71,6 +77,7 @@ async fn capacity_rejection_retries_until_stopped(http3: bool) {
             Arc::new(Mutex::new("valid-token".into())),
             Arc::new(Mutex::new(None)),
             None,
+            crate::vpn_core::TokenSource::SelfRefresh,
         );
         let peer = async {
             // Capacity rejections are deliberately indistinguishable from bad

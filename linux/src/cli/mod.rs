@@ -154,6 +154,7 @@ fn run_connect(config_path: Option<PathBuf>) -> Result<()> {
                 &config_path,
                 secrets::KeyringSecretStore,
             )),
+            vpn_core::TokenSource::SelfRefresh,
         )
         .await?;
 
