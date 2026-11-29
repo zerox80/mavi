@@ -6,41 +6,77 @@ use crate::client_ipc::{
     send_request, send_request_internal, send_request_with_credentials, start_request,
     sync_service_refresh_tokens,
 };
-use crate::ipc::{Config, IpcRequest, IpcResponse};
+use crate::ipc::{Config, IpcRequest, IpcResponse, VpnState};
 use crate::oauth;
 use shared::kc_oauth::RefreshOutcome;
+
+/// What the interactive prompt offers for the service's reported lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptAction {
+    /// No session exists (stopped or terminally failed), so Start is accepted.
+    Start,
+    /// A session is connected or still being set up; the label names its state.
+    Stop(&'static str),
+    /// A Stop is already in progress; the service rejects Start until it ends.
+    WaitForStop,
+}
+
+/// `running` is only true for a fully connected tunnel, so a session that is
+/// still starting or reconnecting must be classified by `state`: offering
+/// Start there would be rejected and would hide the Stop option.
+fn prompt_action(state: &VpnState) -> PromptAction {
+    match state {
+        VpnState::Stopped | VpnState::Failed => PromptAction::Start,
+        VpnState::Connected => PromptAction::Stop("RUNNING"),
+        VpnState::Starting => PromptAction::Stop("CONNECTING"),
+        VpnState::Reconnecting => PromptAction::Stop("RECONNECTING"),
+        VpnState::Stopping => PromptAction::WaitForStop,
+    }
+}
 
 pub(crate) async fn interactive_mode() -> Result<()> {
     let status_res = send_request_internal(IpcRequest::Status).await;
     match status_res {
         Ok(IpcResponse::Status {
-            running: true,
             endpoint,
+            state,
+            last_error,
             ..
-        }) => {
-            println!(
-                "VPN is currently RUNNING (Endpoint: {}).",
-                endpoint.as_deref().unwrap_or("Unknown")
-            );
-            print!("Do you want to stop it? [y/N]: ");
-            io::stdout().flush()?;
-            let input = read_line()?.to_lowercase();
-            if input == "y" || input == "yes" {
-                send_request(IpcRequest::Stop).await?;
-            } else {
-                println!("Leaving VPN running in background. Goodbye!");
+        }) => match prompt_action(&state) {
+            PromptAction::Stop(label) => {
+                println!(
+                    "VPN is currently {label} (Endpoint: {}).",
+                    endpoint.as_deref().unwrap_or("Unknown")
+                );
+                if let Some(error) = last_error {
+                    println!("Last error: {error}");
+                }
+                print!("Do you want to stop it? [y/N]: ");
+                io::stdout().flush()?;
+                let input = read_line()?.to_lowercase();
+                if input == "y" || input == "yes" {
+                    send_request(IpcRequest::Stop).await?;
+                } else {
+                    println!("Leaving VPN running in background. Goodbye!");
+                }
             }
-        }
-        Ok(IpcResponse::Status { running: false, .. }) => {
-            println!("VPN is disconnected.");
-            start_vpn().await?;
-            println!("\nVPN is now CONNECTED!");
-            println!("To safely DISCONNECT and exit, press Enter...");
-            let _ = read_line();
-            println!("Disconnecting...");
-            send_request(IpcRequest::Stop).await?;
-            println!("Disconnected. Goodbye!");
-        }
+            PromptAction::WaitForStop => {
+                println!("VPN is currently STOPPING. Run the client again once it has stopped.");
+            }
+            PromptAction::Start => {
+                match last_error {
+                    Some(error) => println!("VPN is disconnected (last error: {error})."),
+                    None => println!("VPN is disconnected."),
+                }
+                start_vpn().await?;
+                println!("\nVPN is now CONNECTED!");
+                println!("To safely DISCONNECT and exit, press Enter...");
+                let _ = read_line();
+                println!("Disconnecting...");
+                send_request(IpcRequest::Stop).await?;
+                println!("Disconnected. Goodbye!");
+            }
+        },
         Err(e) if e.to_string().contains("Connection refused") => {
             println!("Error: The Mavi VPN Service is not running.");
             println!("Please ensure the service is installed and started via Administrator:");
@@ -303,4 +339,53 @@ pub(crate) fn read_line() -> Result<String> {
 /// English or German (`y`/`yes`/`j`/`ja`).
 fn is_affirmative(input: &str) -> bool {
     matches!(input, "y" | "yes" | "j" | "ja")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_STATES: [VpnState; 6] = [
+        VpnState::Stopped,
+        VpnState::Starting,
+        VpnState::Connected,
+        VpnState::Failed,
+        VpnState::Stopping,
+        VpnState::Reconnecting,
+    ];
+
+    #[test]
+    fn active_states_offer_stop_instead_of_a_rejected_start() {
+        // The service reports running=false while starting or reconnecting.
+        let cases = [
+            (VpnState::Connected, "RUNNING"),
+            (VpnState::Starting, "CONNECTING"),
+            (VpnState::Reconnecting, "RECONNECTING"),
+        ];
+        for (state, label) in cases {
+            assert_eq!(prompt_action(&state), PromptAction::Stop(label));
+        }
+        assert_eq!(
+            prompt_action(&VpnState::Stopping),
+            PromptAction::WaitForStop
+        );
+    }
+
+    #[test]
+    fn start_is_offered_exactly_when_the_start_guard_accepts_it() {
+        for state in ALL_STATES {
+            let status = IpcResponse::Status {
+                running: state == VpnState::Connected,
+                endpoint: None,
+                state: state.clone(),
+                last_error: None,
+                assigned_ip: None,
+            };
+            assert_eq!(
+                prompt_action(&state) == PromptAction::Start,
+                crate::client_credentials::ensure_can_start(status).is_ok(),
+                "{state:?}"
+            );
+        }
+    }
 }
