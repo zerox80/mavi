@@ -9,7 +9,7 @@ import com.mavi.vpn.EnrollmentRedeemResult
 import com.mavi.vpn.EnrollmentRequest
 import com.mavi.vpn.EnrollmentUiState
 import com.mavi.vpn.MaviVpnService
-import com.mavi.vpn.VpnConnectionState
+import com.mavi.vpn.credentialWipeAllowed
 import com.mavi.vpn.data.PrefsManager
 import com.mavi.vpn.enrollmentImportAllowed
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -223,12 +223,13 @@ class VpnViewModel(
             // Persist the preshared key before switching so a later Keycloak login
             // cannot clobber it.
             prefs.savedPresharedKey = presharedKey.value
-        } else if (connectionState.value != VpnConnectionState.CONNECTED) {
+        } else if (credentialWipeAllowed(connectionState.value)) {
             // Leaving Keycloak mode: drop the OAuth session so a stale access or
             // refresh token can't masquerade as a valid session (and skip the
             // interactive login) the next time Keycloak is enabled. Skip while a
-            // tunnel is live so we don't pull the credential out from under the
-            // running Keycloak session.
+            // tunnel session is alive (connecting, connected, reconnecting or
+            // paused) so we don't pull the credential out from under it; a
+            // paused tunnel needs it to resume.
             clearAuthToken()
         }
         useKeycloak.value = enabled

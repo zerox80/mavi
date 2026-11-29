@@ -43,6 +43,16 @@ class VpnConnectionStatusTest {
     }
 
     @Test
+    fun credentialsMayOnlyBeWipedWhenNoSessionIsAlive() {
+        assertTrue(credentialWipeAllowed(VpnConnectionState.STOPPED))
+        // A paused tunnel resumes with the stored credentials; wiping them
+        // there made resume fail with "Credentials missing" and stop the VPN.
+        for (state in VpnConnectionState.entries - VpnConnectionState.STOPPED) {
+            assertFalse(state.name, credentialWipeAllowed(state))
+        }
+    }
+
+    @Test
     fun pausedTunnelIgnoresLateWorkerUpdatesUntilResumedOrStopped() {
         val status = VpnConnectionStatus()
         status.start()
