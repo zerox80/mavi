@@ -98,3 +98,58 @@ fn endpoint_host_bare_ipv6_without_brackets() {
     assert_eq!(endpoint_host("::1"), "::1");
     assert_eq!(endpoint_host("fe80::1"), "fe80::1");
 }
+
+#[test]
+fn raw_mode_advertises_only_mavivpn_alpn() {
+    assert_eq!(alpn_protocols(false), vec![b"mavivpn".to_vec()]);
+}
+
+#[test]
+fn http3_mode_advertises_only_h3_alpn() {
+    assert_eq!(alpn_protocols(true), vec![b"h3".to_vec()]);
+}
+
+#[tokio::test]
+async fn raw_mode_fails_during_tls_against_h3_only_server() {
+    // A censorship-resistant server offers only h3. A raw client must not
+    // negotiate it and then wait for a bincode reply until the pre-auth timeout.
+    use sha2::Digest;
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert = rustls::pki_types::CertificateDer::from(generated.cert.der().to_vec());
+    let pin = sha2::Sha256::digest(cert.as_ref()).to_vec();
+    let signing_key = generated.signing_key.serialize_der();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(signing_key.into());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .unwrap();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+    ));
+    let server = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint = server.local_addr().unwrap().to_string();
+    let peer = tokio::spawn(async move {
+        let incoming = server.accept().await.unwrap();
+        assert!(incoming.await.is_err(), "server must reject raw-only ALPN");
+    });
+    let started = std::time::Instant::now();
+    let result = connect_and_handshake(
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap(),
+        "token".into(),
+        endpoint,
+        vec![pin],
+        false,
+        false,
+        false,
+        None,
+        Some(shared::DEFAULT_TUN_MTU),
+    )
+    .await;
+    let error = result.err().expect("raw client must not negotiate h3");
+    assert!(started.elapsed() < Duration::from_secs(5), "{error:#}");
+    peer.await.unwrap();
+}
