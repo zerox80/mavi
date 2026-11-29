@@ -7,8 +7,9 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::handlers::auth::{as_token_validator, authenticate_client};
 use crate::handlers::connection::run_authenticated_tunnel;
-use crate::handlers::utils::IpGuard;
+use crate::handlers::utils::{flush_before_close, IpGuard};
 use crate::keycloak::KeycloakValidator;
+use crate::network::h3_quinn::SendDeliveries;
 use crate::state::AppState;
 
 pub(crate) use crate::handlers::h3_capsules::build_connect_ip_capsules;
@@ -41,11 +42,39 @@ fn is_connect_ip_request<B>(request: &http::Request<B>) -> bool {
             .is_some_and(|value| value == CAPSULE_PROTOCOL)
 }
 
+/// Sends a complete rejection response and waits (bounded) until the peer has
+/// it. The caller returns afterwards, dropping `h3_conn`, whose `Drop` closes
+/// the QUIC connection and makes Quinn discard anything not yet transmitted.
+async fn send_final_response<S>(
+    req_stream: &mut h3::server::RequestStream<S, Bytes>,
+    response: Response<()>,
+    body: Bytes,
+    connection: &quinn::Connection,
+    deliveries: &SendDeliveries,
+) where
+    S: h3::quic::BidiStream<Bytes>,
+{
+    let _ = req_stream.send_response(response).await;
+    let _ = req_stream.send_data(body).await;
+    let _ = req_stream.finish().await;
+    let delivered = deliveries.take(req_stream.send_id());
+    flush_before_close(connection, async move {
+        match delivered {
+            Some(delivered) => delivered.await,
+            // Untracked stream: rely on the peer closing or the time bound.
+            None => std::future::pending().await,
+        }
+    })
+    .await;
+}
+
 async fn send_h3_camouflage_response<S>(
-    req_stream: &mut h3::server::RequestStream<S, bytes::Bytes>,
+    req_stream: &mut h3::server::RequestStream<S, Bytes>,
+    connection: &quinn::Connection,
+    deliveries: &SendDeliveries,
 ) -> Result<()>
 where
-    S: h3::quic::BidiStream<bytes::Bytes>,
+    S: h3::quic::BidiStream<Bytes>,
 {
     let response = Response::builder()
         .status(http::StatusCode::OK)
@@ -53,13 +82,10 @@ where
         .header("server", "nginx")
         .body(())
         .map_err(|e| anyhow::anyhow!("Response build error: {e}"))?;
-    let _ = req_stream.send_response(response).await;
-    let _ = req_stream
-        .send_data(Bytes::from_static(
-            b"<!DOCTYPE html><html><head><title>Welcome to nginx!</title></head><body><h1>Welcome to nginx!</h1></body></html>",
-        ))
-        .await;
-    let _ = req_stream.finish().await;
+    let body = Bytes::from_static(
+        b"<!DOCTYPE html><html><head><title>Welcome to nginx!</title></head><body><h1>Welcome to nginx!</h1></body></html>",
+    );
+    send_final_response(req_stream, response, body, connection, deliveries).await;
     Ok(())
 }
 
@@ -89,6 +115,7 @@ pub async fn handle_h3_connection(
         pre_bi,
         Some(pre_uni),
     );
+    let deliveries = h3_conn_wrapper.send_deliveries();
     let mut h3_conn = h3::server::builder()
         .max_field_section_size(16_384)
         .enable_datagram(true)
@@ -125,7 +152,7 @@ pub async fn handle_h3_connection(
         );
         match non_connect_ip_response(config.censorship_resistant) {
             NonConnectIpResponse::CamouflageOk => {
-                send_h3_camouflage_response(&mut req_stream).await?
+                send_h3_camouflage_response(&mut req_stream, &connection, &deliveries).await?;
             }
             NonConnectIpResponse::NotFound => {
                 let response = Response::builder()
@@ -133,13 +160,11 @@ pub async fn handle_h3_connection(
                     .header("content-type", "text/html; charset=utf-8")
                     .body(())
                     .map_err(|e| anyhow::anyhow!("Response build error: {e}"))?;
-                let _ = req_stream.send_response(response).await;
-                let _ = req_stream
-                    .send_data(Bytes::from_static(
-                        b"<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>",
-                    ))
+                let body = Bytes::from_static(
+                    b"<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>",
+                );
+                send_final_response(&mut req_stream, response, body, &connection, &deliveries)
                     .await;
-                let _ = req_stream.finish().await;
             }
         }
         return Ok(());
@@ -169,15 +194,15 @@ pub async fn handle_h3_connection(
             let error_msg = format!("Unauthorized: {e}");
             warn!("H3 Unauthorized from {}: {}", remote_addr, e);
             if config.censorship_resistant {
-                send_h3_camouflage_response(&mut req_stream).await?;
+                send_h3_camouflage_response(&mut req_stream, &connection, &deliveries).await?;
             } else {
                 let response = Response::builder()
                     .status(http::StatusCode::UNAUTHORIZED)
                     .body(())
                     .map_err(|e| anyhow::anyhow!("Response build error: {e}"))?;
-                let _ = req_stream.send_response(response).await;
-                let _ = req_stream.send_data(Bytes::from("Unauthorized")).await;
-                let _ = req_stream.finish().await;
+                let body = Bytes::from_static(b"Unauthorized");
+                send_final_response(&mut req_stream, response, body, &connection, &deliveries)
+                    .await;
             }
             return Err(anyhow::anyhow!("H3 Error: {error_msg}"));
         }

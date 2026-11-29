@@ -351,3 +351,6 @@ async fn forward_packet(test: &mut TestConnection, assigned_ip: std::net::Ipv4Ad
 
 #[path = "preauth_security_tests.rs"]
 mod security_tests;
+
+#[path = "preauth_rejection_tests.rs"]
+mod rejection_tests;
