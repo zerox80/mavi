@@ -52,6 +52,10 @@ fn get_global_adapter() -> Result<Arc<Adapter>> {
 }
 
 /// Entry point for the VPN runner. Manages the reconnection loop and `WinTUN` lifecycle.
+///
+/// `has_token_refresher` is true when the service runs a Keycloak refresh task
+/// for this session that keeps `current_token` fresh.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_vpn(
     mut config: Config,
     running: Arc<AtomicBool>,
@@ -60,6 +64,7 @@ pub async fn run_vpn(
     assigned_ip: Arc<StdMutex<Option<String>>>,
     current_token: Arc<StdMutex<String>>,
     token_updated: Arc<Notify>,
+    has_token_refresher: bool,
 ) -> Result<()> {
     let runtime = VpnRuntimeState::new(
         running,
@@ -68,6 +73,7 @@ pub async fn run_vpn(
         assigned_ip,
         current_token,
         token_updated,
+        has_token_refresher,
     );
 
     config.normalize_transport();
@@ -131,7 +137,7 @@ pub async fn run_vpn(
 #[cfg(test)]
 use self::reconnect::SessionEnd;
 #[cfg(test)]
-use self::session::{determine_session_result, extract_endpoint_ip};
+use self::session::{determine_session_result, extract_endpoint_ip, keycloak_access_token};
 
 #[cfg(test)]
 mod tests;

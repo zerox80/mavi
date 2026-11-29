@@ -15,6 +15,7 @@ pub(super) struct VpnRuntimeState {
     assigned_ip: Arc<StdMutex<Option<String>>>,
     current_token: Arc<StdMutex<String>>,
     token_updated: Arc<Notify>,
+    has_token_refresher: bool,
 }
 
 impl VpnRuntimeState {
@@ -25,6 +26,7 @@ impl VpnRuntimeState {
         assigned_ip: Arc<StdMutex<Option<String>>>,
         current_token: Arc<StdMutex<String>>,
         token_updated: Arc<Notify>,
+        has_token_refresher: bool,
     ) -> Self {
         Self {
             running,
@@ -33,7 +35,14 @@ impl VpnRuntimeState {
             assigned_ip,
             current_token,
             token_updated,
+            has_token_refresher,
         }
+    }
+
+    /// Whether a service Keycloak refresh task publishes fresh access tokens
+    /// into `current_token` for this session (the `StartWithKeycloak` path).
+    pub(super) const fn has_token_refresher(&self) -> bool {
+        self.has_token_refresher
     }
 
     pub(super) fn running(&self) -> &Arc<AtomicBool> {
