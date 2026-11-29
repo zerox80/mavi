@@ -392,3 +392,15 @@ fn resolve_server_name_endpoint_without_port() {
     let name = resolve_server_name("vpn.example.com", None).unwrap();
     assert_eq!(name, "vpn.example.com");
 }
+
+#[test]
+fn raw_mode_advertises_only_mavivpn_alpn() {
+    // A censorship-resistant server offers only h3; a raw client must not
+    // negotiate it and then send bincode auth the server never reads.
+    assert_eq!(alpn_protocols(false), vec![b"mavivpn".to_vec()]);
+}
+
+#[test]
+fn http3_mode_advertises_only_h3_alpn() {
+    assert_eq!(alpn_protocols(true), vec![b"h3".to_vec()]);
+}
