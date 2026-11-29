@@ -103,7 +103,7 @@ pub async fn run_vpn(
 
         let err_opt = outcome.as_ref().err().map(|e| e.to_string());
         if let Some(ref err_str) = err_opt {
-            runtime.set_last_error(Some(err_str.clone()));
+            runtime.record_session_error(err_str.clone());
         }
 
         match compute_reconnect_delay(outcome, backoff) {

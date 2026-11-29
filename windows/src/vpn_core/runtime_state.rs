@@ -101,4 +101,40 @@ impl VpnRuntimeState {
             *assigned_ip = None;
         }
     }
+
+    /// Records a failed session attempt. Its tunnel IP may already have been
+    /// published before adapter setup failed, so status must not keep showing
+    /// it while the loop reconnects.
+    pub(super) fn record_session_error(&self, error: String) {
+        self.set_last_error(Some(error));
+        self.clear_assigned_ip();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_error_clears_published_tunnel_ip() {
+        let last_error: Arc<StdMutex<Option<String>>> = Arc::default();
+        let assigned_ip: Arc<StdMutex<Option<String>>> = Arc::default();
+        let runtime = VpnRuntimeState::new(
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(false)),
+            last_error.clone(),
+            assigned_ip.clone(),
+            Arc::default(),
+            Arc::new(Notify::new()),
+            false,
+        );
+        // The session publishes the IP before adapter/route/WinTUN setup.
+        runtime.set_assigned_ip("10.8.0.2".into());
+        runtime.record_session_error("Failed to start WinTUN session".into());
+        assert!(assigned_ip.lock().unwrap().is_none());
+        assert_eq!(
+            last_error.lock().unwrap().as_deref(),
+            Some("Failed to start WinTUN session")
+        );
+    }
 }
