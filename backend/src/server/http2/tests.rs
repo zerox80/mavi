@@ -76,6 +76,54 @@ async fn tls_handshake_times_out_without_a_client_hello() {
     drop(client);
 }
 
+fn os_error(code: i32) -> std::io::Error {
+    std::io::Error::from_raw_os_error(code)
+}
+
+fn action(code: i32) -> AcceptErrorAction {
+    accept_error_action(&os_error(code))
+}
+
+#[test]
+fn accept_errors_back_off_only_on_resource_exhaustion() {
+    for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+        assert_eq!(action(code), AcceptErrorAction::Backoff);
+    }
+    for code in [
+        libc::ECONNABORTED,
+        libc::EPROTO,
+        libc::ENETUNREACH,
+        libc::EHOSTUNREACH,
+        libc::EPERM,
+    ] {
+        assert_eq!(action(code), AcceptErrorAction::Retry);
+    }
+    for code in [libc::EBADF, libc::ENOTSOCK, libc::EINVAL] {
+        assert_eq!(action(code), AcceptErrorAction::Fatal);
+    }
+    // Unforeseen errors keep the listener alive without spinning.
+    assert_eq!(
+        accept_error_action(&std::io::Error::other("no errno")),
+        AcceptErrorAction::Backoff
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn accept_error_recovery_keeps_listening_except_on_fatal_errors() {
+    let start = tokio::time::Instant::now();
+    let result = recover_from_accept_error(os_error(libc::EMFILE)).await;
+    assert!(result.is_ok());
+    assert!(start.elapsed() >= ACCEPT_RESOURCE_BACKOFF);
+
+    let start = tokio::time::Instant::now();
+    let result = recover_from_accept_error(os_error(libc::ECONNABORTED)).await;
+    assert!(result.is_ok());
+    assert_eq!(start.elapsed(), Duration::ZERO);
+
+    let fatal = recover_from_accept_error(os_error(libc::EBADF)).await;
+    assert!(fatal.unwrap_err().to_string().contains("accept failed"));
+}
+
 fn ipv4_packet(src: Ipv4Addr, dst: Ipv4Addr) -> Bytes {
     let mut packet = vec![0_u8; 20];
     packet[0] = 0x45;
