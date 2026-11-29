@@ -53,7 +53,7 @@ internal class VpnSessionWorker(
     private fun runSessionLoop() {
         Log.d("MaviVPN", "Starting VPN Thread")
         var currentToken = request.token
-        var forcedRefreshCount = 0
+        val forcedRefreshBudget = ForcedRefreshBudget()
 
         while (isCurrentSessionActive()) {
             try {
@@ -143,9 +143,8 @@ internal class VpnSessionWorker(
                             val retryToken =
                                 handleFatalHandshakeFailure(
                                     initError = initError,
-                                    forcedRefreshCount = forcedRefreshCount,
+                                    forcedRefreshBudget = forcedRefreshBudget,
                                     currentToken = currentToken,
-                                    onRefreshAttempt = { forcedRefreshCount++ },
                                 )
                             if (retryToken != null) {
                                 currentToken = retryToken
@@ -167,10 +166,7 @@ internal class VpnSessionWorker(
 
                         if (isGenericServerRejection(initError)) {
                             val retryToken =
-                                refreshAfterServerRejection(
-                                    forcedRefreshCount = forcedRefreshCount,
-                                    onRefreshSucceeded = { forcedRefreshCount++ },
-                                )
+                                refreshAfterServerRejection(forcedRefreshBudget)
                             if (retryToken != null) {
                                 currentToken = retryToken
                                 continue
@@ -188,7 +184,7 @@ internal class VpnSessionWorker(
                     }
 
                     retryCount = 0
-                    forcedRefreshCount = 0
+                    forcedRefreshBudget.reset()
                     // Adopt the handle only if this worker is still the
                     // current session. If a stop/restart bumped the
                     // generation while init was blocking on the network,
@@ -243,15 +239,14 @@ internal class VpnSessionWorker(
     /** Returns a freshly acquired token when the connection should be retried. */
     private fun handleFatalHandshakeFailure(
         initError: String,
-        forcedRefreshCount: Int,
+        forcedRefreshBudget: ForcedRefreshBudget,
         currentToken: String,
-        onRefreshAttempt: () -> Unit,
     ): String? {
         Log.e("MaviVPN", "Fatal handshake failure: $initError")
         if (!prefs.savedUseKeycloak || !isAuthFailure(initError)) {
             return null
         }
-        if (prefs.keycloak.snapshot().tokens?.refreshToken.isNullOrBlank() || forcedRefreshCount >= 1) {
+        if (prefs.keycloak.snapshot().tokens?.refreshToken.isNullOrBlank() || forcedRefreshBudget.isExhausted) {
             Log.e("MaviVPN", "Server rejected token after forced refresh.")
             return null
         }
@@ -260,10 +255,13 @@ internal class VpnSessionWorker(
             "MaviVPN",
             "Server rejected token. Forcing refresh due to possible clock skew or expiration mismatch.",
         )
-        onRefreshAttempt()
-        return when (val tokenResult = runBlocking { tokenManager.refreshAccessToken() }) {
+        val tokenResult = runBlocking { tokenManager.refreshAccessToken() }
+        forcedRefreshBudget.record(tokenResult)
+        return when (tokenResult) {
             is TokenAcquireResult.Usable -> tokenResult.accessToken
             is TokenAcquireResult.TemporaryFailure -> {
+                // No new token was obtained, so the budget stays unused and the
+                // next rejection retries the refresh; the sleep is the backoff.
                 Log.w(
                     "MaviVPN",
                     "Forced Keycloak refresh temporarily failed (${tokenResult.message}). Waiting before retry.",
@@ -286,21 +284,17 @@ internal class VpnSessionWorker(
      * so the rejection by itself never stops the VPN. Returns the refreshed
      * token, or null to retry after the normal backoff.
      */
-    private fun refreshAfterServerRejection(
-        forcedRefreshCount: Int,
-        onRefreshSucceeded: () -> Unit,
-    ): String? {
+    private fun refreshAfterServerRejection(forcedRefreshBudget: ForcedRefreshBudget): String? {
         val tokens = prefs.keycloak.snapshot().tokens
-        if (!prefs.savedUseKeycloak || forcedRefreshCount >= 1 || tokens?.refreshToken.isNullOrBlank()) {
+        if (!prefs.savedUseKeycloak || forcedRefreshBudget.isExhausted || tokens?.refreshToken.isNullOrBlank()) {
             return null
         }
 
         Log.w("MaviVPN", "Server rejected connection. Forcing a Keycloak refresh before retrying.")
-        return when (val tokenResult = runBlocking { tokenManager.refreshAccessToken() }) {
-            is TokenAcquireResult.Usable -> {
-                onRefreshSucceeded()
-                tokenResult.accessToken
-            }
+        val tokenResult = runBlocking { tokenManager.refreshAccessToken() }
+        forcedRefreshBudget.record(tokenResult)
+        return when (tokenResult) {
+            is TokenAcquireResult.Usable -> tokenResult.accessToken
             is TokenAcquireResult.TemporaryFailure -> {
                 Log.w("MaviVPN", "Forced Keycloak refresh temporarily failed (${tokenResult.message}).")
                 null
