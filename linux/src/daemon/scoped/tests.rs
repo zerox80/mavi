@@ -145,6 +145,37 @@ async fn current_session_can_refresh_and_stop_but_terminal_sessions_cannot() {
     ));
 }
 
+#[test]
+fn only_gui_scoped_starts_wait_for_pushed_tokens() {
+    use crate::vpn_core::TokenSource;
+    let state = DaemonState::new();
+    let cli_keycloak = IpcRequest::StartWithKeycloak {
+        config: config(),
+        keycloak: shared::ipc::KeycloakRuntimeAuth {
+            connection_id: "cli".into(),
+            kc_url: "https://auth.example.test".into(),
+            realm: "mavi-vpn".into(),
+            client_id: "mavi-client".into(),
+            refresh_token: "refresh".into(),
+        },
+    };
+    for (request, expected) in [
+        (
+            IpcRequest::StartScoped {
+                session_id: "gui".into(),
+                config: config(),
+            },
+            TokenSource::Pushed,
+        ),
+        // CLI `start` without a refresh token must still end on expiry.
+        (IpcRequest::Start(config()), TokenSource::SelfRefresh),
+        (cli_keycloak, TokenSource::SelfRefresh),
+    ] {
+        let (_, session_id) = super::resolve(request, &state).unwrap();
+        assert_eq!(super::token_source(session_id.as_deref()), expected);
+    }
+}
+
 #[tokio::test]
 async fn rejected_start_does_not_take_over_the_running_session() {
     let state = Arc::new(Mutex::new(DaemonState::new()));

@@ -55,6 +55,7 @@ pub async fn run_vpn(
     current_token: Arc<StdMutex<String>>,
     refresh_token: Arc<StdMutex<Option<String>>>,
     persist_tokens: Option<super::TokenPersistence>,
+    token_source: super::TokenSource,
 ) -> Result<()> {
     config.normalize_transport();
 
@@ -68,10 +69,13 @@ pub async fn run_vpn(
         current_token.clone(),
         refresh_token,
         persist_tokens,
+        token_source,
     );
     let refresh_task = refresher
         .as_ref()
         .map(|r| r.spawn(running.clone(), last_error.clone()));
+    let awaits_pushed_tokens =
+        config.kc_auth.unwrap_or(false) && token_source == super::TokenSource::Pushed;
 
     while running.load(Ordering::Relaxed) {
         // An outage may outlast the access token. Renew before authentication
@@ -95,6 +99,16 @@ pub async fn run_vpn(
                 backoff = (backoff * 2).min(Duration::from_secs(RECONNECT_MAX_SECS));
                 continue;
             }
+        } else if awaits_pushed_tokens
+            && !super::kc_refresh::wait_for_pushed_token(
+                &current_token,
+                &running,
+                &last_error,
+                HANDSHAKE_TIMEOUT_SECS,
+            )
+            .await
+        {
+            break;
         }
         let outcome = run_session(
             &config,

@@ -62,4 +62,5 @@ fn generic_server_rejection_keeps_reconnect_loop() {
     ));
 }
 
+mod keycloak_tokens;
 mod rejection;

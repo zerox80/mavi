@@ -9,6 +9,19 @@ use tracing::{info, warn};
 /// Persists refreshed credentials for callers that own a credential store.
 pub type TokenPersistence = Box<dyn Fn(&kc_oauth::OAuthTokens) -> anyhow::Result<()> + Send + Sync>;
 
+/// Who keeps a Keycloak run's access token fresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    /// The run refreshes the access token itself (direct CLI, daemon `Start`
+    /// and `StartWithKeycloak`). Without a refresh token, an expired access
+    /// token can only be replaced by a new login.
+    SelfRefresh,
+    /// A frontend owns the refresh token and pushes new access tokens (GUI
+    /// `StartScoped` + `UpdateSessionToken`). An expired token only means the
+    /// next push is pending, e.g. until the network returns after a resume.
+    Pushed,
+}
+
 pub(super) struct TokenRefresher {
     current_token: Arc<StdMutex<String>>,
     refresh_token: Arc<StdMutex<Option<String>>>,
@@ -42,8 +55,11 @@ impl TokenRefresher {
         current_token: Arc<StdMutex<String>>,
         refresh_token: Arc<StdMutex<Option<String>>>,
         persist_tokens: Option<TokenPersistence>,
+        source: TokenSource,
     ) -> Option<Arc<Self>> {
-        config.kc_auth.unwrap_or(false).then(|| {
+        // A pushed session must neither rotate the frontend's refresh token nor
+        // end on expiry while the frontend can still deliver a new access token.
+        (config.kc_auth.unwrap_or(false) && source == TokenSource::SelfRefresh).then(|| {
             Arc::new(Self {
                 current_token,
                 refresh_token,
@@ -155,6 +171,39 @@ impl TokenRefresher {
             }
         })
     }
+}
+
+/// Waits for the frontend of a [`TokenSource::Pushed`] session to deliver an
+/// access token that outlives `min_lifetime_secs`. `running` stays set while
+/// waiting so the frontend can still push; returns `false` once stopped.
+pub(super) async fn wait_for_pushed_token(
+    current_token: &StdMutex<String>,
+    running: &AtomicBool,
+    last_error: &StdMutex<Option<String>>,
+    min_lifetime_secs: u64,
+) -> bool {
+    let read_token = || {
+        current_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    };
+    if kc_oauth::is_access_token_usable(&read_token(), min_lifetime_secs) {
+        return true;
+    }
+    let message = "Waiting for the client to deliver a refreshed Keycloak access token";
+    info!("{message}");
+    // Non-terminal: Status reports Reconnecting instead of Failed.
+    *last_error
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message.into());
+    kc_oauth::wait_for_usable_access_token(
+        read_token,
+        || running.load(Ordering::Relaxed),
+        min_lifetime_secs,
+    )
+    .await
+    .is_some()
 }
 
 #[cfg(test)]

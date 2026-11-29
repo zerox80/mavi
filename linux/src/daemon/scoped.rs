@@ -26,5 +26,16 @@ pub(super) fn resolve(
     Ok((request, None))
 }
 
+/// Only `StartScoped` yields a session ID. Its GUI keeps the Keycloak refresh
+/// token and pushes access tokens via `UpdateSessionToken`, so the daemon waits
+/// for pushes instead of refreshing or ending the session on token expiry.
+pub(super) fn token_source(session_id: Option<&str>) -> crate::vpn_core::TokenSource {
+    if session_id.is_some() {
+        crate::vpn_core::TokenSource::Pushed
+    } else {
+        crate::vpn_core::TokenSource::SelfRefresh
+    }
+}
+
 #[cfg(test)]
 mod tests;
