@@ -28,8 +28,9 @@ async function redeem(download) {
   const buttons = [byId('redeem-button'), byId('download-button')];
   buttons.forEach((button) => { button.disabled = true; });
   showMessage('Redeeming the single-use ticket…');
+  let response = null;
   try {
-    const response = await fetch('/api/v1/enrollment/redeem', {
+    response = await fetch('/api/v1/enrollment/redeem', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
@@ -56,6 +57,12 @@ async function redeem(download) {
     }
   } catch (error) {
     showMessage(error.message, true);
+    // Only a successful response, 404 (unknown) or 410 (expired or used) means the ticket is gone;
+    // rate limits, rejected requests, server and network errors leave it redeemable.
+    if (!response?.ok && ![404, 410].includes(response?.status)) {
+      redeemed = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
   }
 }
 
