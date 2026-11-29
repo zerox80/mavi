@@ -69,7 +69,7 @@ private fun connectVpnStartRequest(
     prefs: PrefsManager,
 ): VpnStartRequest {
     val ip = intent.getStringExtra("IP") ?: ""
-    val port = intent.getStringExtra("PORT") ?: "10443"
+    val port = portOrDefault(intent.getStringExtra("PORT"))
     val token = intent.getStringExtra("TOKEN") ?: ""
     val pin = intent.getStringExtra("PIN") ?: ""
     val splitMode = intent.getStringExtra("SPLIT_MODE") ?: ""

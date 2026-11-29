@@ -66,8 +66,11 @@ fn classify_init_error(message: &str) -> jlong {
     {
         return INIT_FATAL_AUTH;
     }
+    // std's endpoint parser rejects a missing, non-numeric or out-of-range port
+    // ("invalid port value") before any DNS lookup, so a retry cannot succeed.
     if msg.contains("endpoint host missing")
         || msg.contains("invalid address")
+        || msg.contains("invalid port value")
         || contains_marker(shared::session_errors::MARKER_MTU_MISMATCH)
         || contains_marker(shared::session_errors::MARKER_UNSUPPORTED_MTU)
     {
