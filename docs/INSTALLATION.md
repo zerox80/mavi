@@ -186,7 +186,7 @@ cd /path/to/mavi-vpn
 python3 scripts/server_installer/keycloak_bootstrap.py --env-file backend/.env
 ```
 
-To create the initial administrator later, append `--create-admin --admin-username panel-admin --admin-email admin@example.com`. Repeating this command for an existing username does not reset the password. After a successful manual bootstrap, start the panel with `cd backend && docker compose up -d`.
+To create the initial administrator later, append `--create-admin --admin-username panel-admin --admin-email admin@example.com`. Keycloak stores usernames in lowercase, so the installer lowercases the name (`Admin` becomes `admin`). Repeating this command for an existing username does not reset the password. After a successful manual bootstrap, start the panel with `cd backend && docker compose up -d`.
 
 ### Starting and restarting
 

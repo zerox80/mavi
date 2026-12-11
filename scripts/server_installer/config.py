@@ -120,7 +120,9 @@ def validate_username(value: str) -> str:
     value = value.strip()
     if not re.fullmatch(r"[A-Za-z0-9._@-]{1,128}", value):
         raise ConfigurationError("The admin username may contain letters, digits, '.', '_', '@', and '-'.")
-    return value
+    # Keycloak stores and returns usernames in lowercase, so use that form
+    # everywhere the installer refers to the account.
+    return value.lower()
 
 
 def generate_secret(_name: str = "") -> str:

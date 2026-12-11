@@ -262,10 +262,15 @@ class KeycloakAdmin:
         else:
             self._request("POST", path, representation)
 
+    def _find_user(self, base: str, username: str) -> dict[str, Any] | None:
+        matches = self._request("GET", f"{base}?username={quote(username, safe='')}&exact=true")
+        return next((item for item in matches if str(item.get("username", "")).lower() == username), None)
+
     def ensure_admin(self, username: str, email: str, password_factory: Callable[[], str]) -> AdminResult:
         base = f"/admin/realms/{self.realm_path}/users"
-        matches = self._request("GET", f"{base}?username={quote(username, safe='')}&exact=true")
-        user = next((item for item in matches if item.get("username") == username), None)
+        # Keycloak usernames are case-insensitive and always stored in lowercase.
+        username = username.lower()
+        user = self._find_user(base, username)
         created = user is None
         temporary_password = ""
         if created:
@@ -274,8 +279,9 @@ class KeycloakAdmin:
                 base,
                 {"username": username, "email": email, "enabled": True, "emailVerified": False},
             )
-            matches = self._request("GET", f"{base}?username={quote(username, safe='')}&exact=true")
-            user = next(item for item in matches if item.get("username") == username)
+            user = self._find_user(base, username)
+            if user is None:
+                raise KeycloakError(f"Keycloak did not return the administrator '{username}' after creating it.")
             temporary_password = password_factory()
             self._request(
                 "PUT",
