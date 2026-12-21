@@ -20,7 +20,6 @@ ignore = [
   "RUSTSEC-2024-0415", # gtk (tauri dependency - GTK3)
   "RUSTSEC-2024-0420", # gtk-sys (tauri dependency - GTK3)
   "RUSTSEC-2024-0419", # gtk3-macros (tauri dependency - GTK3)
-  "RUSTSEC-2024-0429", # glib via Tauri GTK3; affected VariantStrIter API is not used
   "RUSTSEC-2026-0370", # zvariant via Linux keyring; upstream migration to zbus 6 pending
   "RUSTSEC-2026-0371", # zbus_names via Linux keyring; upstream migration to zbus 6 pending
   "RUSTSEC-2026-0372", # zvariant_derive via Linux keyring; upstream migration to zbus 6 pending
