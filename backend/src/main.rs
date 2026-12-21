@@ -227,7 +227,7 @@ async fn main() -> Result<()> {
     info!("Server Ready. Waiting for connections...");
 
     let connection_semaphore = Arc::new(tokio::sync::Semaphore::new(
-        config::MAX_TOTAL_CONNECTIONS,
+        config::MAX_CONNECTIONS_PER_LISTENER,
     ));
     let pending_semaphore = Arc::new(tokio::sync::Semaphore::new(
         config::MAX_UNAUTHENTICATED_CONNECTIONS,
@@ -268,7 +268,7 @@ async fn main() -> Result<()> {
         let Ok(permit) = connection_semaphore.clone().try_acquire_owned() else {
             warn!(
                 "Connection limit reached ({}), rejecting new connection",
-                config::MAX_TOTAL_CONNECTIONS
+                config::MAX_CONNECTIONS_PER_LISTENER
             );
             continue;
         };

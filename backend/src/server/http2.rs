@@ -33,7 +33,7 @@ use crate::handlers::utils::IpGuard;
 use crate::keycloak::KeycloakValidator;
 use crate::state::AppState;
 
-use crate::config::{MAX_TOTAL_CONNECTIONS, MAX_UNAUTHENTICATED_CONNECTIONS};
+use crate::config::{MAX_CONNECTIONS_PER_LISTENER, MAX_UNAUTHENTICATED_CONNECTIONS};
 
 const CONNECT_IP_PROTOCOL: &str = "connect-ip";
 const CONNECT_IP_PATH: &str = "/.well-known/masque/ip/*/*/";
@@ -148,7 +148,7 @@ impl Http2Listener {
     pub async fn run(self) -> Result<()> {
         let local_addr = self.local_addr()?;
         info!(%local_addr, "HTTP/2 CONNECT-IP listener ready on TCP");
-        let connection_limit = Arc::new(Semaphore::new(MAX_TOTAL_CONNECTIONS));
+        let connection_limit = Arc::new(Semaphore::new(MAX_CONNECTIONS_PER_LISTENER));
         let pending_limit = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_CONNECTIONS));
 
         loop {

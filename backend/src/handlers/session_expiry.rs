@@ -2,8 +2,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-// Match the leeway used by KeycloakValidator when validating the JWT.
-const SESSION_EXPIRY_LEEWAY: Duration = Duration::from_secs(30);
+// Same leeway as KeycloakValidator uses when validating the JWT.
+const SESSION_EXPIRY_LEEWAY: Duration = Duration::from_secs(crate::keycloak::JWT_LEEWAY_SECS);
 
 fn session_deadline(expiry: i64) -> Instant {
     let now = Instant::now();

@@ -20,7 +20,10 @@ pub trait JwksFetcher: Send + Sync + std::fmt::Debug {
 const MAX_JWKS_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Clock-drift tolerance (in seconds) when validating JWT `exp`/`nbf` claims.
-const JWT_LEEWAY_SECS: u64 = 30;
+///
+/// The session expiry timer adds the same leeway, so a tunnel is not closed
+/// before the validator itself would reject the token.
+pub(crate) const JWT_LEEWAY_SECS: u64 = 30;
 
 /// Reads `resp`'s body up to `max_bytes`, one chunk at a time, instead of
 /// buffering an unbounded response into memory.
