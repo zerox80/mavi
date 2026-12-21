@@ -53,6 +53,13 @@ pub const MIN_TUN_MTU: u16 = 1280;
 /// Maximum allowed inner TUN MTU (inclusive).
 pub const MAX_TUN_MTU: u16 = 1360;
 
+/// Fixed loopback port for the Keycloak OAuth2 PKCE redirect callback.
+///
+/// All desktop clients (Windows, Linux, Tauri GUI) bind this port so the
+/// redirect URI `http://127.0.0.1:{OAUTH_CALLBACK_PORT}/callback` can be
+/// registered once in Keycloak.
+pub const OAUTH_CALLBACK_PORT: u16 = 18923;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunMtuSource {
     Config,

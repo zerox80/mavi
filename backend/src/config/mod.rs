@@ -19,6 +19,16 @@ const MIN_MTU: u16 = 1280;
 /// link and is rejected as misconfiguration.
 const MAX_MTU: u16 = 1360;
 
+/// Maximum total concurrent authenticated connections across all transports.
+pub const MAX_TOTAL_CONNECTIONS: usize = 1_000;
+
+/// Maximum connections awaiting TLS or VPN authentication, across all transports.
+pub const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 100;
+
+/// Interval between evictions of stale auth-rate-limiter entries.
+pub const RATE_LIMITER_EVICTION_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
 /// Command-line configuration for the Mavi VPN Server.
 /// All fields can be set via environment variables (prefixed with `VPN_`)
 /// or direct CLI flags.

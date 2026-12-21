@@ -4,8 +4,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-/// Fixed callback port - register `http://127.0.0.1:18923/callback` in Keycloak.
-const OAUTH_CALLBACK_PORT: u16 = 18923;
+use shared::OAUTH_CALLBACK_PORT;
 
 pub async fn start_oauth_flow(
     kc_url: &str,
