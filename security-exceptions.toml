@@ -4,8 +4,9 @@
 # Replacing GTK3/Tauri dependencies is preferred to extending any exception.
 
 # Reviewed 2026-10-22 against Tauri 2.12.5, keyring 4.2.0 and cargo tree --target all.
-# Unicode and quick-xml exceptions were removed after updating Tauri and plist.
-# GTK3/glib remain required by Tauri; keyring still requires the zbus 5 API.
+# Unicode, quick-xml, and glib (RUSTSEC-2024-0429) exceptions were removed after
+# updating Tauri and plist; glib 0.18.5 is no longer affected.
+# GTK3 remains required by Tauri; keyring still requires the zbus 5 API.
 
 [[exception]]
 id = "RUSTSEC-2024-0370"
@@ -83,14 +84,6 @@ scope = "Linux GUI dependency via Tauri GTK3"
 reason = "GTK3 is transitive from Tauri; no compatible upstream replacement is available."
 owner = "Mavi security maintainers"
 expires = "2027-01-20"
-
-[[exception]]
-id = "RUSTSEC-2024-0429"
-scope = "Linux GUI dependency via Tauri glib 0.18"
-reason = "Tauri requires glib 0.18; Mavi VPN does not use the affected VariantStrIter API."
-owner = "Mavi security maintainers"
-expires = "2027-01-20"
-
 
 [[exception]]
 id = "RUSTSEC-2026-0370"
