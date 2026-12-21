@@ -19,6 +19,21 @@ const MIN_MTU: u16 = 1280;
 /// link and is rejected as misconfiguration.
 const MAX_MTU: u16 = 1360;
 
+/// Maximum concurrent connections per listener.
+///
+/// The QUIC endpoint and the HTTP/2 listener each keep their own semaphore of
+/// this size, so with both transports enabled the server accepts up to twice
+/// this many connections in total.
+pub const MAX_CONNECTIONS_PER_LISTENER: usize = 1_000;
+
+/// Maximum connections per listener that are still awaiting TLS or VPN
+/// authentication. Like [`MAX_CONNECTIONS_PER_LISTENER`], the QUIC endpoint
+/// and the HTTP/2 listener each enforce this limit on their own.
+pub const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 100;
+
+/// Interval between evictions of stale auth-rate-limiter entries.
+pub const RATE_LIMITER_EVICTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Command-line configuration for the Mavi VPN Server.
 /// All fields can be set via environment variables (prefixed with `VPN_`)
 /// or direct CLI flags.

@@ -19,6 +19,12 @@ pub trait JwksFetcher: Send + Sync + std::fmt::Debug {
 /// to buffer an unbounded body from a compromised/MITMed Keycloak instance.
 const MAX_JWKS_RESPONSE_BYTES: usize = 1024 * 1024;
 
+/// Clock-drift tolerance (in seconds) when validating JWT `exp`/`nbf` claims.
+///
+/// The session expiry timer adds the same leeway, so a tunnel is not closed
+/// before the validator itself would reject the token.
+pub(crate) const JWT_LEEWAY_SECS: u64 = 30;
+
 /// Reads `resp`'s body up to `max_bytes`, one chunk at a time, instead of
 /// buffering an unbounded response into memory.
 async fn read_capped_jwks_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -262,7 +268,7 @@ impl KeycloakValidator {
         validation.validate_aud = false;
 
         // Small leeway to compensate for clock drift between server and Keycloak.
-        validation.leeway = 30;
+        validation.leeway = JWT_LEEWAY_SECS;
 
         // Validate the issuer (the Keycloak realm URL)
         let issuer = format!("{}/realms/{}", self.url.trim_end_matches('/'), self.realm);

@@ -24,8 +24,6 @@ pub(super) mod reauth;
 use reauth::reauth_listener;
 mod preauth;
 
-pub(crate) const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 100;
-
 enum InitialStreams {
     Raw {
         send_stream: quinn::SendStream,

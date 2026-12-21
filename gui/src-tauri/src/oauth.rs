@@ -5,9 +5,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::warn;
 
-/// Fixed callback port so the redirect URI is predictable and can be registered
-/// once in Keycloak: `http://127.0.0.1:18923/callback`
-const OAUTH_CALLBACK_PORT: u16 = 18923;
+use shared::OAUTH_CALLBACK_PORT;
 
 /// Run the Keycloak PKCE `OAuth2` flow in the user's browser session.
 ///

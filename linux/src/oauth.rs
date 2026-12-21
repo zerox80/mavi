@@ -10,8 +10,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-/// Fixed callback port — register `http://127.0.0.1:18923/callback` in Keycloak.
-const OAUTH_CALLBACK_PORT: u16 = 18923;
+use shared::OAUTH_CALLBACK_PORT;
 
 pub async fn start_oauth_flow(
     kc_url: &str,
@@ -34,13 +33,12 @@ pub async fn start_oauth_flow(
     let oauth_state = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(state_bytes);
 
     // 2. Start local TCP listener on fixed port
-    let listener = TcpListener::bind(format!("127.0.0.1:{}", OAUTH_CALLBACK_PORT))
+    let listener = TcpListener::bind(format!("127.0.0.1:{OAUTH_CALLBACK_PORT}"))
         .await
         .context(format!(
-            "Could not bind callback port {}. Is another instance running?",
-            OAUTH_CALLBACK_PORT
+            "Could not bind callback port {OAUTH_CALLBACK_PORT}. Is another instance running?"
         ))?;
-    let redirect_uri = format!("http://127.0.0.1:{}/callback", OAUTH_CALLBACK_PORT);
+    let redirect_uri = format!("http://127.0.0.1:{OAUTH_CALLBACK_PORT}/callback");
 
     // 3. Construct Authorization URL
     let auth_endpoint = format!(

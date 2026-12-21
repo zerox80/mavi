@@ -33,10 +33,10 @@ use crate::handlers::utils::IpGuard;
 use crate::keycloak::KeycloakValidator;
 use crate::state::AppState;
 
+use crate::config::{MAX_CONNECTIONS_PER_LISTENER, MAX_UNAUTHENTICATED_CONNECTIONS};
+
 const CONNECT_IP_PROTOCOL: &str = "connect-ip";
 const CONNECT_IP_PATH: &str = "/.well-known/masque/ip/*/*/";
-const MAX_CONNECTIONS: usize = 1_000;
-const MAX_UNAUTHENTICATED_CONNECTIONS: usize = 100;
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTHENTICATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pause after running out of descriptors or memory, so a full table does not
@@ -148,7 +148,7 @@ impl Http2Listener {
     pub async fn run(self) -> Result<()> {
         let local_addr = self.local_addr()?;
         info!(%local_addr, "HTTP/2 CONNECT-IP listener ready on TCP");
-        let connection_limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let connection_limit = Arc::new(Semaphore::new(MAX_CONNECTIONS_PER_LISTENER));
         let pending_limit = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED_CONNECTIONS));
 
         loop {

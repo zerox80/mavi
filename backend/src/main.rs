@@ -226,9 +226,11 @@ async fn main() -> Result<()> {
 
     info!("Server Ready. Waiting for connections...");
 
-    let connection_semaphore = Arc::new(tokio::sync::Semaphore::new(1000));
+    let connection_semaphore = Arc::new(tokio::sync::Semaphore::new(
+        config::MAX_CONNECTIONS_PER_LISTENER,
+    ));
     let pending_semaphore = Arc::new(tokio::sync::Semaphore::new(
-        handlers::connection::MAX_UNAUTHENTICATED_CONNECTIONS,
+        config::MAX_UNAUTHENTICATED_CONNECTIONS,
     ));
 
     // Periodically evict stale auth-rate-limiter entries so the map doesn't
@@ -236,7 +238,7 @@ async fn main() -> Result<()> {
     {
         let state = state.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut interval = tokio::time::interval(config::RATE_LIMITER_EVICTION_INTERVAL);
             loop {
                 interval.tick().await;
                 state.auth_rate_limiter.evict_expired();
@@ -264,7 +266,10 @@ async fn main() -> Result<()> {
             continue;
         };
         let Ok(permit) = connection_semaphore.clone().try_acquire_owned() else {
-            warn!("Connection limit reached (1000), rejecting new connection");
+            warn!(
+                "Connection limit reached ({}), rejecting new connection",
+                config::MAX_CONNECTIONS_PER_LISTENER
+            );
             continue;
         };
 
