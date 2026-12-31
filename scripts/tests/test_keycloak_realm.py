@@ -16,6 +16,12 @@ class KeycloakRealmTests(unittest.TestCase):
         self.assertEqual(realm["realm"], "mavi-vpn")
         self.assertEqual(realm["users"], [])
 
+    def test_clients_receive_the_scope_that_supplies_the_subject_claim(self):
+        path = Path(__file__).resolve().parents[2] / "backend/keycloak/mavi-vpn-realm.json"
+        for client in json.loads(path.read_text())["clients"]:
+            with self.subTest(client=client["clientId"]):
+                self.assertIn("basic", client["defaultClientScopes"])
+
 
 if __name__ == "__main__":
     unittest.main()

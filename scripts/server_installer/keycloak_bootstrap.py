@@ -21,6 +21,9 @@ except ImportError:  # Direct execution from the repository checkout.
 
 PANEL_CLIENT_ID = "mavi-panel"
 PANEL_ROLES = ("panel-admin", "panel-user", "vpn-user")
+# Keycloak 25+ adds the `sub` claim to access tokens only through this scope.
+# The panel and the VPN server both reject tokens without it.
+BASIC_SCOPE = "basic"
 
 
 class KeycloakError(RuntimeError):
@@ -199,7 +202,7 @@ class KeycloakAdmin:
             "redirectUris": [f"{panel_url}/auth/callback"],
             "webOrigins": [panel_url],
             "fullScopeAllowed": True,
-            "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
+            "defaultClientScopes": ["web-origins", "acr", "profile", "roles", BASIC_SCOPE, "email"],
             "attributes": {
                 "pkce.code.challenge.method": "S256",
                 "oauth2.device.authorization.grant.enabled": "false",
@@ -237,6 +240,22 @@ class KeycloakAdmin:
         client_id = existing["id"]
         self._ensure_role_mapper(client_id)
         return client_id, effective_secret
+
+    def ensure_basic_scope(self, client_name: str) -> None:
+        """Repair clients created without the scope that supplies `sub`."""
+        base = f"/admin/realms/{self.realm_path}"
+        scopes = self._request("GET", f"{base}/client-scopes")
+        scope = next((item for item in scopes if item.get("name") == BASIC_SCOPE), None)
+        if scope is None:  # Before Keycloak 25, `sub` is always part of the token.
+            return
+        matches = self._request("GET", f"{base}/clients?clientId={quote(client_name, safe='')}")
+        client = next((item for item in matches if item.get("clientId") == client_name), None)
+        if client is None:
+            return
+        path = f"{base}/clients/{client['id']}/default-client-scopes"
+        assigned = {item.get("name") for item in self._request("GET", path)}
+        if BASIC_SCOPE not in assigned:
+            self._request("PUT", f"{path}/{scope['id']}")
 
     def _ensure_role_mapper(self, client_id: str) -> None:
         path = f"/admin/realms/{self.realm_path}/clients/{client_id}/protocol-mappers/models"
@@ -332,6 +351,8 @@ def bootstrap_panel(
     _, effective_secret = api.ensure_client(
         f"https://panel.{domain}", client_secret, adopt_existing_secret=not configured_secret
     )
+    for client_name in (PANEL_CLIENT_ID, values.get("VPN_KEYCLOAK_CLIENT_ID") or "mavi-client"):
+        api.ensure_basic_scope(client_name)
     api.ensure_default_roles(roles)
     admin = None
     if create_admin:

@@ -174,6 +174,7 @@ For panel mode, the installer starts the VPN, Keycloak database, and Keycloak fi
 - Creates or updates the `panel-admin`, `panel-user`, and `vpn-user` realm roles.
 - Configures the confidential `mavi-panel` client with the sole redirect URI `https://panel.<domain>/auth/callback`, authorization-code flow with PKCE S256, and implicit and direct grants disabled.
 - Adds a realm-role mapper that includes the complete realm-role set in access and ID tokens.
+- Assigns Keycloak's built-in `basic` client scope to `mavi-panel` and `mavi-client` if it is missing. Since Keycloak 25 this scope supplies the `sub` claim that the panel and the VPN server require.
 - Adds `panel-user` and `vpn-user` to the realm's default roles for new users without deleting existing role mappings.
 - Optionally creates the initial administrator with a random temporary password and assigns `panel-admin`, `panel-user`, and `vpn-user`. An existing administrator keeps their password and current roles; the bootstrap adds only missing required roles.
 
@@ -226,6 +227,12 @@ For Keycloak-only mode, use that administrator URL, select the `mavi-vpn` realm,
 and create users there. The imported `mavi-client` uses PKCE S256 and the existing
 desktop and Android callback URIs. Assign `vpn-user` when
 `VPN_KEYCLOAK_REQUIRED_ROLE=vpn-user` is configured.
+
+If sign-in succeeds but the panel reports `Identity token validation failed`, or
+the VPN server logs `JWT missing 'sub' claim`, the Keycloak client is missing the
+`basic` client scope. In panel mode, rerun the bootstrap command above. In
+Keycloak-only mode, open **Clients → mavi-client → Client scopes** in the
+`mavi-vpn` realm and add `basic` as a default scope.
 
 Certificates, ECH keys, and the VPN private key persist in `backend/data/`. The installer never regenerates them. Back up this directory before deleting containers or volumes.
 
