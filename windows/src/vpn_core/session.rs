@@ -213,13 +213,16 @@ pub(super) async fn run(
     let remote_ip = connection.remote_address().ip();
     let endpoint_ip_str = extract_endpoint_ip(remote_ip);
 
+    let adapter_config = assignment.adapter_config();
+    let ipv6_mode = adapter_config.ipv6_mode()?;
+
     // Store the tunnel IP in shared state for CLI/GUI status.
     runtime.set_assigned_ip(assignment.assigned_ip.to_string());
 
     let adapter_config_started = Instant::now();
     let route_cleanup = SessionRouteGuard::new(set_adapter_network_config(
         adapter,
-        assignment.adapter_config(),
+        adapter_config,
         &endpoint_ip_str,
         &assignment.whitelist_domains,
     )?);
@@ -235,30 +238,28 @@ pub(super) async fn run(
             .context("Failed to start WinTUN session")?,
     );
 
-    // Hard verification for IPv6 if assigned
-    if let Some(ipv6) = assignment.assigned_ipv6 {
-        let idx = adapter
-            .get_adapter_index()
-            .context("Failed to get adapter index for IPv6 verification")?;
+    // Hard verification for IPv6. An IPv4-only session needs it as well: there
+    // the same routes keep IPv6 from leaving through the physical network.
+    let (ipv6, _) = ipv6_mode.adapter_address();
+    let idx = adapter
+        .get_adapter_index()
+        .context("Failed to get adapter index for IPv6 verification")?;
 
-        // 1. Wait for IPv6 address confirmation (DAD, etc)
-        // Marked IPV6_SETUP_FAILED so the reconnect classifier treats a
-        // deterministic local IPv6 stack failure (e.g. IPv6 disabled, DAD
-        // failure) as permanent instead of looping forever - matching Linux,
-        // which already classifies IPv6 split-route failures as permanent.
-        if !network::wait_for_ipv6_address(idx, ipv6).await {
-            bail!("IPV6_SETUP_FAILED: IPv6 address {ipv6} failed verification (possibly duplicate or stack error)");
-        }
-        info!("IPv6 address {} verified", ipv6);
-
-        // 2. Verify On-Link split routes exist
-        if !network::verify_ipv6_split_routes(idx)? {
-            bail!(
-                "IPV6_SETUP_FAILED: IPv6 split routes (::/1, 8000::/1) not found in routing table"
-            );
-        }
-        info!("IPv6 split routes verified as On-Link");
+    // 1. Wait for IPv6 address confirmation (DAD, etc)
+    // Marked IPV6_SETUP_FAILED so the reconnect classifier treats a
+    // deterministic local IPv6 stack failure (e.g. IPv6 disabled, DAD
+    // failure) as permanent instead of looping forever - matching Linux,
+    // which already classifies IPv6 split-route failures as permanent.
+    if !network::wait_for_ipv6_address(idx, ipv6).await {
+        bail!("IPV6_SETUP_FAILED: IPv6 address {ipv6} failed verification (possibly duplicate or stack error)");
     }
+    info!("IPv6 address {} verified", ipv6);
+
+    // 2. Verify On-Link split routes exist
+    if !network::verify_ipv6_split_routes(idx)? {
+        bail!("IPV6_SETUP_FAILED: IPv6 split routes (::/1, 8000::/1) not found in routing table");
+    }
+    info!("IPv6 split routes verified as On-Link");
 
     runtime.set_connected(true);
     runtime.clear_last_error();
@@ -320,7 +321,14 @@ pub(super) async fn run(
     let alive_tx = session_alive.clone();
     let run_tx = runtime.running().clone();
     let tun_to_quic = std::thread::spawn(move || {
-        pump_tun_to_quic(&session_tx, &conn_tx, &run_tx, &alive_tx, &ptb_ctx);
+        pump_tun_to_quic(
+            &session_tx,
+            &conn_tx,
+            &run_tx,
+            &alive_tx,
+            &ptb_ctx,
+            ipv6_mode.is_blocked(),
+        );
     });
 
     // Task: QUIC -> TUN (Read from QUIC, Write to WinTUN)

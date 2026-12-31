@@ -6,6 +6,7 @@ use super::cleanup::cleanup_routes;
 use super::dns::configure_dns;
 use super::host_route::{add_host_route_exception_fixed, add_host_route_exception_for_ip};
 use super::ip::{wait_for_ipv4_address, win32_add_ip};
+use super::ipv6_mode::Ipv6Mode;
 use super::route::{apply_ipv6_prefix_policy, ipv6_network_prefix, win32_add_route};
 use super::whitelist::resolve_whitelist_ips;
 use super::HostRoute;
@@ -57,17 +58,8 @@ pub struct AdapterNetworkConfig {
 }
 
 impl AdapterNetworkConfig {
-    fn require_ipv6_tunnel(&self) -> Result<()> {
-        // Without a complete IPv6 assignment the split routes and the later
-        // IPv6 verification would be skipped, leaving the physical default
-        // route active. Refuse the session before changing any networking.
-        match (self.assigned_ipv6, self.netmask_v6, self.gateway_v6) {
-            (Some(_), Some(0..=128), Some(_)) => Ok(()),
-            _ => anyhow::bail!(
-                "IPV6_SETUP_FAILED: The server must provide a complete IPv6 tunnel configuration. \
-                 Connection refused to prevent IPv6 traffic bypassing the VPN."
-            ),
-        }
+    pub fn ipv6_mode(&self) -> Result<Ipv6Mode> {
+        Ipv6Mode::from_assignment(self.assigned_ipv6, self.netmask_v6, self.gateway_v6)
     }
 }
 
@@ -90,7 +82,8 @@ pub fn set_adapter_network_config(
     endpoint: &str,
     whitelist_domains: &[String],
 ) -> Result<Vec<HostRoute>> {
-    config.require_ipv6_tunnel()?;
+    // Refuse a malformed assignment before changing any networking.
+    let ipv6_mode = config.ipv6_mode()?;
 
     let AdapterNetworkConfig {
         ip,
@@ -98,15 +91,13 @@ pub fn set_adapter_network_config(
         gateway,
         dns,
         tun_mtu,
-        assigned_ipv6,
-        netmask_v6,
         dns_v6,
         ..
     } = config;
 
     // Only numeric exceptions from the authenticated server are accepted.
     // Physical next hops are still captured before installing split defaults.
-    let whitelist_ips = resolve_whitelist_ips(whitelist_domains, assigned_ipv6.is_some());
+    let whitelist_ips = resolve_whitelist_ips(whitelist_domains, !ipv6_mode.is_blocked());
 
     let requested_adapter_name = adapter.get_name().unwrap_or_else(|_| "MaviVPN".to_string());
     let adapter_index = adapter.get_adapter_index()?;
@@ -130,18 +121,18 @@ pub fn set_adapter_network_config(
 
     let _ = powershell_configure_interface_aggressive(adapter_index);
 
-    if let (Some(ipv6), Some(plen)) = (assigned_ipv6, netmask_v6) {
-        let prefix = ipv6_network_prefix(ipv6, plen);
-        apply_ipv6_prefix_policy(&prefix);
+    let (ipv6, plen) = ipv6_mode.adapter_address();
+    if ipv6_mode.is_blocked() {
+        info!("Server assigned no IPv6; blocking IPv6 while the VPN is connected");
+    } else {
+        apply_ipv6_prefix_policy(&ipv6_network_prefix(ipv6, plen));
     }
 
     let address_started = Instant::now();
     win32_add_ip(adapter_index, IpAddr::V4(ip), netmask_to_prefix(netmask))?;
 
-    if let (Some(ipv6), Some(plen)) = (assigned_ipv6, netmask_v6) {
-        win32_add_ip(adapter_index, IpAddr::V6(ipv6), plen)?;
-        info!("IPv6 address {}/{} set via Win32", ipv6, plen);
-    }
+    win32_add_ip(adapter_index, IpAddr::V6(ipv6), plen)?;
+    info!("IPv6 address {}/{} set via Win32", ipv6, plen);
 
     if wait_for_ipv4_address(adapter_index, ip) {
         info!(
@@ -169,6 +160,7 @@ pub fn set_adapter_network_config(
         route_started.elapsed().as_millis()
     );
 
+    let dns_v6 = dns_v6.filter(|_| !ipv6_mode.is_blocked());
     configure_vpn_dns_preference(&adapter_name, adapter_index, dns, dns_v6)?;
 
     info!(
@@ -231,54 +223,6 @@ fn install_ipv6_split_routes(adapter_index: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn complete_network_config() -> AdapterNetworkConfig {
-        AdapterNetworkConfig {
-            ip: Ipv4Addr::new(10, 8, 0, 2),
-            netmask: Ipv4Addr::new(255, 255, 255, 0),
-            gateway: Ipv4Addr::new(10, 8, 0, 1),
-            dns: Ipv4Addr::new(9, 9, 9, 9),
-            tun_mtu: 1280,
-            assigned_ipv6: Some("fd00::2".parse().unwrap()),
-            netmask_v6: Some(64),
-            gateway_v6: Some("fd00::1".parse().unwrap()),
-            dns_v6: None,
-        }
-    }
-
-    #[test]
-    fn ipv4_only_and_partial_ipv6_assignments_are_permanent_failures() {
-        use crate::vpn_core::reconnect::{compute_reconnect_delay, ReconnectDecision};
-
-        for has_address in [false, true] {
-            for has_prefix in [false, true] {
-                for has_gateway in [false, true] {
-                    let mut config = complete_network_config();
-                    config.assigned_ipv6 = config.assigned_ipv6.filter(|_| has_address);
-                    config.netmask_v6 = config.netmask_v6.filter(|_| has_prefix);
-                    config.gateway_v6 = config.gateway_v6.filter(|_| has_gateway);
-                    let result = config.require_ipv6_tunnel();
-                    if has_address && has_prefix && has_gateway {
-                        assert!(result.is_ok());
-                    } else {
-                        let error = result.unwrap_err();
-                        assert!(error.to_string().contains("prevent IPv6 traffic bypassing"));
-                        assert!(matches!(
-                            compute_reconnect_delay(Err(error), std::time::Duration::from_secs(1)),
-                            ReconnectDecision::PermanentFailure { .. }
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn invalid_ipv6_prefix_is_rejected_before_network_setup() {
-        let mut config = complete_network_config();
-        config.netmask_v6 = Some(129);
-        assert!(config.require_ipv6_tunnel().is_err());
-    }
 
     #[test]
     fn ipv4_split_routes_install_both_halves() {

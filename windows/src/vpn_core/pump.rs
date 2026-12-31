@@ -26,19 +26,24 @@ pub(super) struct PtbContext {
 /// Runs on a dedicated OS thread (WinTUN's receive API is blocking). Exits when
 /// either `running` or `alive` is cleared, or the connection is lost. On a
 /// `TooLarge` error it emits an ICMP PTB reply back into the TUN so the source
-/// host lowers its path MTU.
+/// host lowers its path MTU. With `block_ipv6` set, IPv6 packets are dropped here
+/// because the server has no IPv6 tunnel to carry them.
 pub(super) fn pump_tun_to_quic(
     session: &Arc<wintun::Session>,
     connection: &TunnelConnection,
     running: &AtomicBool,
     alive: &AtomicBool,
     ptb: &PtbContext,
+    block_ipv6: bool,
 ) {
     let mut pool = bytes::BytesMut::with_capacity(4 * 1024 * 1024);
     while running.load(Ordering::Relaxed) && alive.load(Ordering::Relaxed) {
         match session.try_receive() {
             Ok(Some(packet)) => {
                 let packet_bytes = packet.bytes();
+                if block_ipv6 && is_ipv6(packet_bytes) {
+                    continue;
+                }
                 if pool.capacity() < packet_bytes.len() + masque::DATAGRAM_PREFIX.len() {
                     pool.reserve(4 * 1024 * 1024);
                 }
@@ -82,6 +87,10 @@ pub(super) fn pump_tun_to_quic(
             }
         }
     }
+}
+
+fn is_ipv6(packet: &[u8]) -> bool {
+    packet.first().is_some_and(|byte| byte >> 4 == 6)
 }
 
 /// Synthesizes an ICMP "Packet Too Big" reply for `packet_bytes` and writes it
@@ -185,5 +194,18 @@ pub(super) async fn pump_quic_to_tun(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ipv6;
+
+    #[test]
+    fn only_ipv6_packets_are_recognized() {
+        assert!(is_ipv6(&[0x60, 0, 0, 0]));
+        assert!(is_ipv6(&[0x6f]));
+        assert!(!is_ipv6(&[0x45, 0, 0, 20]));
+        assert!(!is_ipv6(&[]));
     }
 }

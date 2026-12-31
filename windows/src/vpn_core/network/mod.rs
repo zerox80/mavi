@@ -7,6 +7,7 @@ mod cleanup;
 mod command_runner;
 mod dns;
 mod host_route;
+mod ipv6_mode;
 mod session;
 mod socket;
 mod whitelist;

@@ -93,10 +93,11 @@ ARM64 without installing Rust or compiling on the host. You need Docker Compose,
 `/dev/net/tun`, host IP forwarding, and the configured port open in both host and
 provider firewalls. The setup guide covers these requirements and client pairing.
 
-The server Compose setup defaults to IPv4-only. **The Windows client in 1.0.1 and
-current `main` requires a complete IPv6 tunnel configuration**: follow the server
-setup's [IPv6 instructions](docker/server/README.md#enabling-ipv6)
-and set `VPN_DISABLE_IPV6=false` before connecting those clients.
+The server Compose setup defaults to IPv4-only. Clients connected to an IPv4-only
+server block IPv6 so it cannot bypass the VPN. **Windows clients from 1.0.1 up to
+1.3.0 refuse to connect without an IPv6 tunnel**: update them, or follow the
+server setup's [IPv6 instructions](docker/server/README.md#enabling-ipv6)
+and set `VPN_DISABLE_IPV6=false`.
 
 Images are built from `main`; `latest` is not a versioned release image. See the
 [update and rollback instructions](docker/server/README.md#updates-and-rollbacks).
@@ -124,7 +125,7 @@ sudo sysctl -p /etc/sysctl.d/99-mavi-vpn-ipv4.conf
 
 For IPv6, complete the [host setup below](#ipv6-on-aws-lightsail--other-ra-based-hosts)
 before starting the server. To run IPv4-only, set `VPN_DISABLE_IPV6=true`;
-the current Windows client on `main` requires IPv6. This repository's
+Windows clients up to 1.3.0 need IPv6. This repository's
 `.env.example` enables CR mode, so select the matching mode in the client.
 
 ```bash
